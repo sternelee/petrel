@@ -671,23 +671,21 @@ export async function pluginModelsForAccount(
   rt: PluginRuntime,
   pid: string,
   keyRow: KeyRow,
-): Promise<ModelInfo[]> {
+): Promise<{ models: ModelInfo[]; fellBack: boolean }> {
   const cfgProv = rt.providers[pid] || { name: pid, models: {} };
   const baseModels: Record<string, AnyObj> = { ...(cfgProv.models || {}) };
   const normalized = Object.fromEntries(
-    Object.entries(baseModels).map(([k, m]) => [
-      k,
-      { ...m, id: (m as AnyObj).id || k },
-    ]),
+    Object.entries(baseModels).map(([k, m]) => [k, { ...m, id: (m as AnyObj).id || k }]),
   );
+  const fallbackList = Object.values(normalized) as ModelInfo[];
   const modelsHook = rt.modelsHooks.get(pid);
-  if (!modelsHook) return Object.values(normalized);
+  if (!modelsHook) return { models: fallbackList, fellBack: false };
   const auth = await getFreshPluginAuth(db, keyRow, rt.authHooks.get(pid));
   const res = await withTimeout(
     Promise.resolve(
       modelsHook({ id: pid, ...cfgProv, models: normalized }, { auth }),
     ),
-    10000,
+    25000,
     null,
   );
   if (
@@ -695,11 +693,14 @@ export async function pluginModelsForAccount(
     typeof res !== "object" ||
     (res as any)[Symbol.for("petrel.fellBack")] ||
     (res as any)[Symbol.for("magpie.fellBack")]
-  )
-    return Object.values(normalized);
-  return Object.values(res as Record<string, ModelInfo>)
+  ) {
+    return { models: fallbackList, fellBack: true };
+  }
+  const live = Object.values(res as Record<string, ModelInfo>)
     .map((m) => ({ ...m, id: m.id || (m as AnyObj).key }))
     .filter((m) => (m as AnyObj).status !== "deprecated");
+  if (!live.length) return { models: fallbackList, fellBack: true };
+  return { models: live, fellBack: false };
 }
 
 export async function collectPluginQuotas(

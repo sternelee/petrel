@@ -88,18 +88,20 @@ export async function effectiveProviders(db: D1Database, rt: PluginRuntime): Pro
   return { all, modelsByProvider }
 }
 
-async function pluginAccountModels(db: D1Database, rt: PluginRuntime, pid: string, key: KeyRow, fallback: ModelInfo[]): Promise<ModelInfo[]> {
+// Returns null when account-specific model list is unknown / fell back (do NOT filter accounts by fallback lists).
+async function pluginAccountModels(db: D1Database, rt: PluginRuntime, pid: string, key: KeyRow, fallback: ModelInfo[]): Promise<ModelInfo[] | null> {
   if (!rt.modelsHooks.has(pid)) return fallback
-  const cacheKey = `${pid}:${key.id}:${key.secret.length}`
+  const cacheKey = `${pid}:${key.id}`
   const cached = modelsCache.get(cacheKey)
-  if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.models
+  if (cached && Date.now() - cached.at < 60_000) return cached.models
   try {
-    const models = await pluginModelsForAccount(db, rt, pid, key)
+    const res = await pluginModelsForAccount(db, rt, pid, key)
+    if (res.fellBack || !res.models.length) return null
     if (modelsCache.size > 300) modelsCache.clear()
-    modelsCache.set(cacheKey, { at: Date.now(), models })
-    return models.length ? models : fallback
+    modelsCache.set(cacheKey, { at: Date.now(), models: res.models })
+    return res.models
   } catch {
-    return fallback
+    return null
   }
 }
 
@@ -285,8 +287,8 @@ export async function resolveCandidates(db: D1Database, rt: PluginRuntime, reque
       let effectiveModel = model
       if (provider.kind === 'plugin' || rt.authHooks.has(provider.id)) {
         const avail = await pluginAccountModels(db, rt, provider.plugin_id || provider.id, key, provider.models)
-        const found = avail.find((m) => m.id === model.id)
-        if (avail.length && !found && !pin) continue
+        const found = avail?.find((m) => m.id === model.id)
+        if (avail && avail.length && !found && !pin) continue
         if (found) effectiveModel = { ...found, id: model.id, name: found.name || model.name, cost: found.cost || model.cost, limit: found.limit || model.limit, npm: (found as any).npm || model.npm }
       }
       const c = effectiveModel.cost as Record<string, unknown> | undefined
