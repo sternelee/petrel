@@ -263,7 +263,7 @@ adminApp.post("/providers/:id/test", async (c) => {
     body: {
       model,
       messages: [{ role: "user", content: body.prompt || "ping" }],
-      max_tokens: body.maxTokens || 32,
+      max_tokens: body.maxTokens || 128,
       stream: false,
     },
     env: c.env,

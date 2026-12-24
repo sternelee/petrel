@@ -741,6 +741,11 @@ export function parseUpstreamResponse(
         for (const c of item.content || [])
           if (c.type === "output_text" || c.type === "text")
             parts.push({ type: "text", text: c.text || "" });
+      } else if (item.type === "reasoning") {
+        const rTexts: string[] = [];
+        for (const c of item.summary || []) if (c.text) rTexts.push(String(c.text));
+        for (const c of item.content || []) if (c.text) rTexts.push(String(c.text));
+        if (rTexts.length) parts.unshift({ type: "reasoning", text: rTexts.join("\n") });
       } else if (item.type === "function_call") {
         parts.push({
           type: "tool_use",
