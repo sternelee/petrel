@@ -1,0 +1,33 @@
+{
+  "name": "petrel",
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "typecheck": "cf workers types && tsc",
+    "test": "bun test tests/",
+    "build:icons": "node scripts/build-brand-icons.mjs",
+    "build:presets": "node scripts/build-provider-presets.mjs"
+  },
+  "dependencies": {
+    "@lobehub/icons": "^6.21.0",
+    "@magpie-community/opencode-factory-auth": "^0.1.75",
+    "hono": "^5.0.0",
+    "openkodo": "^0.3.7"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^2.0.0-rc.10",
+    "@hono/cli": "^1.0.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "cf": "^1.0.0-rc.9",
+    "happy-dom": "^21.0.4",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.0"
+  },
+  "trustedDependencies": [
+    "esbuild",
+    "workerd"
+  ]
+}

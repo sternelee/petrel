@@ -1,0 +1,10 @@
+{
+  "plugins": [
+    {
+      "spec": "@magpie-community/opencode-factory-auth"
+    },
+    {
+      "spec": "openkodo"
+    }
+  ]
+}

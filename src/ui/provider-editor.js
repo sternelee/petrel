@@ -1,0 +1,855 @@
+if (typeof globalThis.structuredClone !== 'function') { globalThis.structuredClone = (v) => JSON.parse(JSON.stringify(v)); }
+/* petrel provider editor view — Hono/JSX shell + Tailwind classes, aligned with magpie's provider editor */
+window.createProviderEditor = function createProviderEditor(ctx) {
+  const { api, toast, esc, openModal, confirmBox, copyText, providerTile } = ctx
+
+  const CATS = ['全部', '推理', '多模态', '代码', '免费']
+
+  function parseContextSize(v) {
+    const s = String(v || '').trim().toLowerCase()
+    if (!s) return undefined
+    const m = s.match(/^(\d+(?:\.\d+)?)\s*([mk])?$/)
+    if (!m) return undefined
+    const n = Number(m[1])
+    return Math.round(n * (m[2] === 'm' ? 1000000 : m[2] === 'k' ? 1000 : 1))
+  }
+
+  function contextLabelOf(n) {
+    if (!n || n <= 0) return ''
+    if (n >= 1000000) return (Number((n / 1000000).toFixed(1))) + 'M'
+    if (n >= 1000) return Math.round(n / 1000) + 'K'
+    return String(n)
+  }
+
+  function relTime(ts) {
+    if (!ts) return '供应商列表 · 尚未获取'
+    const diff = Math.max(0, Date.now() - ts)
+    if (diff < 60000) return '供应商列表 · 刚刚'
+    if (diff < 3600000) return `供应商列表 · ${Math.floor(diff / 60000)}分钟前`
+    if (diff < 86400000) return `供应商列表 · ${Math.floor(diff / 3600000)}小时前`
+    return `供应商列表 · ${new Date(ts).toLocaleDateString()}`
+  }
+
+  function matchPattern(pat, id) {
+    const p = pat.trim()
+    if (!p) return false
+    if (p.startsWith('re:')) { try { return new RegExp(p.slice(3), 'i').test(id) } catch { return false } }
+    if (p.includes('*')) return new RegExp('^' + p.split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$', 'i').test(id)
+    return id.toLowerCase().includes(p.toLowerCase())
+  }
+
+  async function render(providerId, options = {}) {
+    ctx = { ...ctx, ...(options || {}) }
+    const mode = options.mode || 'modal'
+    const container = options.container || document.getElementById('view')
+    let p, keys = [], pendingKeys = [], presetInfo = null, isNew = false
+
+    if (providerId === null || providerId === undefined) {
+      isNew = true
+      const pr = options.preset || null
+      presetInfo = pr
+      const d = options.draft || {}
+      p = {
+        id: d.id || pr?.id || '',
+        name: d.name || pr?.fullName || pr?.name || '自定义供应商',
+        kind: d.kind || pr?.kind || 'chat',
+        base_url: d.baseUrl !== undefined ? d.baseUrl : (pr?.baseUrl || ''),
+        npm: pr?.npm || '@ai-sdk/openai-compatible',
+        models: d.model ? [{ id: d.model, name: d.model, disabled: false }] : structuredClone(pr?.models || []),
+        enabled: true,
+        headers: {},
+        options: {
+          fetchModels: pr ? !pr.noList : true,
+          ...(pr?.only ? { only: pr.only } : {}),
+          ...(pr?.endpoints ? { endpoints: pr.endpoints } : {}),
+          ...(pr?.anthropicUrl ? { anthropicUrl: pr.anthropicUrl } : {}),
+          ...(pr ? { presetId: pr.id } : {}),
+        },
+      }
+      if (pr?.noKey) pendingKeys.push({ key: 'local', label: '本地服务（免密钥）' })
+      if (d.apiKey) pendingKeys.push({ key: d.apiKey, label: '' })
+      if (d.regionId && pr?.regions) {
+        const reg = pr.regions.find((r) => r.id === d.regionId)
+        if (reg) applyRegionToDraft(p, reg)
+      }
+    } else {
+      const all = await api('/providers')
+      const found = all.find((x) => x.id === providerId)
+      if (!found) throw new Error(`供应商 ${providerId} 不存在`)
+      p = found
+      keys = await api('/providers/' + encodeURIComponent(providerId) + '/keys')
+    }
+
+    const ed = {
+      p: structuredClone(p),
+      original: structuredClone(p),
+      keys,
+      pendingKeys,
+      isNew,
+      mode,
+      presetInfo,
+      advOpen: isNew && !presetInfo,
+      filterTab: 'all',
+      showRest: false,
+      catFilter: '全部',
+      famFilter: '',
+      searchQuery: '',
+      planMode: p.options?.planMode || 'payg',
+      dirty: isNew,
+      selKeyId: (keys.find((k) => k.enabled) || keys[0])?.id || '',
+    }
+    if (!ed.p.options) ed.p.options = {}
+
+    function applyRegionToDraft(draftP, reg) {
+      draftP.base_url = reg.baseUrl
+      draftP.kind = reg.kind
+      draftP.npm = reg.npm
+      const have = new Set(draftP.models.map((m) => m.id))
+      for (const rm of reg.models || []) if (!have.has(rm.id)) draftP.models.push(structuredClone(rm))
+      draftP.options.endpoints = reg.endpoints || draftP.options.endpoints || {}
+      draftP.options.anthropicUrl = reg.anthropicUrl || draftP.options.anthropicUrl
+      draftP.options.regionId = reg.id
+      draftP.options.planMode = /coding|plan/i.test(reg.id + ' ' + reg.name) ? 'coding' : 'payg'
+    }
+
+    const usageCounts = {}
+    if (true) {
+      try {
+        const u = await api('/usage?limit=300')
+        for (const r of u.recent || []) {
+          const mdl = String(r.requested_model || '')
+          const shortId = mdl.includes('/') ? mdl.slice(mdl.indexOf('/') + 1) : mdl
+          usageCounts[shortId] = (usageCounts[shortId] || 0) + 1
+          usageCounts[mdl] = (usageCounts[mdl] || 0) + 1
+        }
+      } catch {}
+    }
+
+    function markDirty() { ed.dirty = true; const dot = document.getElementById('pe-dirty'); if (dot) dot.classList.remove('hidden') }
+
+    function hostOf(url) { try { return new URL(url).host } catch { return url || '本地端点' } }
+    function originOf(url) { try { return new URL(url).origin } catch { return '#' } }
+
+    function draw() {
+      const V = container
+      const p = ed.p
+      const models = p.models || []
+      const selected = models.filter((m) => !m.disabled)
+      const famSet = [...new Set(models.map((m) => m.family || 'other'))].sort()
+      const origin = originOf(p.base_url)
+
+      const footCls = mode === 'modal'
+        ? 'sticky bottom-0 z-10 mt-4 flex items-center justify-between gap-3 rounded-[12px] bg-card px-4 py-3 max-md:px-3'
+        : 'fixed right-0 bottom-0 left-[212px] z-20 flex items-center justify-between gap-3 px-7 py-3 backdrop-blur-xl max-md:left-[64px] max-md:px-4'
+      const advBodyCls = ed.advOpen ? 'mt-3 flex flex-col gap-3 pl-2' : 'mt-3 hidden flex-col gap-3 pl-2'
+      V.innerHTML = `
+        <div class="${mode === 'modal' ? 'pb-1' : 'pb-20'}">
+          <div id="pe-inline-error" class="mb-3 hidden rounded-[8px] px-3 py-2 text-[12px]" style="background:var(--red-soft);color:var(--red)"></div>
+          <div class="mb-4 flex items-center justify-between gap-3">
+            <div class="flex min-w-0 items-center gap-2.5">
+              <button type="button" class="mp-btn mp-btn-ghost mp-btn-sm px-1" id="pe-back" style="color:var(--muted)">‹ 供应商</button>
+              ${providerTile(p.name)}
+              <h2 class="m-0 truncate text-[15px] font-semibold text-fg">${esc(p.name)}</h2>
+            </div>
+            <div class="flex flex-none items-center gap-3">
+              <a href="${esc(origin)}" target="_blank" rel="noopener" class="text-[12px]" style="color:var(--accent)">${esc(hostOf(p.base_url))} ↗</a>
+              <button type="button" class="mp-switch" id="pe-enabled-switch" role="switch" aria-checked="${p.enabled}" title="启用 / 停用供应商" style="transform:scale(1.2);transform-origin:right center"></button>
+            </div>
+          </div>
+
+          <div class="mp-card px-5 py-3">
+            <div class="pe-row">
+              <div class="pe-label">名称</div>
+              <div class="pe-ctrl"><input id="pe-name" class="mp-input w-full" value="${esc(p.name)}" /></div>
+            </div>
+            <div class="pe-row">
+              <div class="pe-label">ID</div>
+              <div class="pe-ctrl">
+                <input id="pe-id" class="mp-input mono w-full" value="${esc(p.id)}" ${ed.isNew ? "placeholder=\"my-provider\"" : "disabled"} />
+                <div class="mt-1 text-[11.5px] text-muted">Agent 里按 <code>${esc(p.id)}/...</code> 选它的模型</div>
+              </div>
+            </div>
+            <div class="pe-row">
+              <div class="pe-label">账号</div>
+              <div class="pe-ctrl">
+                <div class="pe-box">
+                  <div id="pe-key-list">${keyRowsHtml()}</div>
+                  <button type="button" id="pe-toggle-addkey" class="flex w-full items-center gap-2 px-3 py-2.5 text-left text-[12.5px] text-fg2 hover:bg-pill" style="border-top:.5px solid var(--line-2)">
+                    <span class="flex h-4 w-4 items-center justify-center rounded-full border border-line text-[11px] leading-none">+</span> 添加另一个密钥
+                  </button>
+                  <div id="pe-addkey-inline" class="${ed.isNew ? '' : 'hidden'} px-3 py-2.5" style="border-top:.5px solid var(--line-2);background:var(--card-2)">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <input id="pe-new-key" type="password" class="mp-input mono flex-1 min-w-[180px]" placeholder="输入新的 API Key" />
+                      <input id="pe-new-key-label" class="mp-input w-[150px]" placeholder="备注（可选）" />
+                      <button type="button" class="mp-btn mp-btn-primary mp-btn-sm" id="pe-submit-key">添加</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div class="pe-row">
+              <div class="pe-label">套餐</div>
+              <div class="pe-ctrl pt-0.5">
+                <div class="flex flex-wrap items-center gap-2.5">
+                  <div class="seg" id="pe-plan-seg">
+                    <button type="button" data-plan="payg" class="${ed.planMode === 'payg' ? 'on' : ''}">按量付费</button>
+                    <button type="button" data-plan="coding" class="${ed.planMode === 'coding' ? 'on' : ''}">Coding Plan</button>
+                  </div>
+                  ${ed.presetInfo?.regions?.length ? `<select id="pe-region-inline" class="mp-select"><option value="">预设默认端点</option>${ed.presetInfo.regions.map((r) => `<option value="${esc(r.id)}" ${p.options.regionId === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select>` : ''}
+                </div>
+              </div>
+            </div>
+            <div class="pe-row">
+              <div class="pe-label">模型</div>
+              <div class="pe-ctrl">
+                <div class="flex flex-wrap items-center gap-2">
+                  <div class="seg" id="pe-view-seg">
+                    ${[['all', '供应商列表'], ['selected', '仅所选'], ['latest', '每系最新'], ['used', '仅看用量']].map(([k, l]) => `<button type="button" data-vt="${k}" class="${ed.filterTab === k ? 'on' : ''}">${l}</button>`).join('')}
+                  </div>
+                  <select id="pe-fam-sel" class="mp-select" title="按模型系列分类筛选">
+                    <option value="">全部系列（${famSet.length}）</option>
+                    ${famSet.map((f) => `<option value="${esc(f)}" ${ed.famFilter === f ? 'selected' : ''}>${esc(f)}</option>`).join('')}
+                  </select>
+                </div>
+
+                <div class="mt-2 flex flex-wrap items-center gap-1.5">
+                  <span class="mr-1 text-[11.5px] text-muted">分类：</span>
+                  ${CATS.map((c) => `<button type="button" class="mp-badge ${ed.catFilter === c ? 'mp-badge-accent' : ''}" data-cat-f="${c}" style="height:22px;cursor:pointer">${c}</button>`).join('')}
+                </div>
+
+                <div class="mt-2.5 flex flex-wrap items-center gap-2">
+                  <input id="pe-model-q" type="search" class="mp-input h-[28px] min-w-[160px] max-w-[300px] flex-1 px-2.5 py-0 text-[12px]" placeholder="筛选模型（名称 / ID、*通配* 或 re:正则）" value="${esc(ed.searchQuery)}" />
+                  <button type="button" class="mp-btn mp-btn-sm" id="pe-select-all">全选</button>
+                  <button type="button" class="mp-btn mp-btn-sm" id="pe-select-none">全不选</button>
+                  <button type="button" class="mp-btn mp-btn-sm" id="pe-only-filter" title="只勾选当前搜索/分类筛选出的模型，其余全部取消勾选">仅选筛选结果</button>
+                  <span class="ml-1 text-[11.5px] text-muted" id="pe-model-count">已选 ${selected.length} / 共 ${models.length} 个模型</span>
+                </div>
+                <div id="pe-filter-hint" class="mt-1 text-[11px] text-muted"></div>
+
+                <div id="pe-chips-box" class="mt-2.5 flex flex-wrap items-center gap-2"></div>
+
+                <div class="mt-3 flex items-center gap-2">
+                  <input id="pe-pattern" class="mp-input mono flex-1" placeholder="例如 *glm* 或 re:..." />
+                  <button type="button" class="mp-btn mp-btn-ghost" id="pe-btn-pattern">添加模式</button>
+                </div>
+                <div id="pe-patterns" class="mt-1.5 flex flex-wrap gap-1.5">${patternChipsHtml()}</div>
+
+                <div class="mt-2.5 flex flex-wrap items-center gap-2">
+                  <input id="pe-add-id" class="mp-input mono w-[210px]" placeholder="添加模型 ID..." />
+                  <button type="button" class="mp-btn" id="pe-btn-add-id">添加模型</button>
+                  <button type="button" class="mp-btn" id="pe-btn-fetch">重新获取模型</button>
+                  <button type="button" class="mp-btn" id="pe-btn-test-models">测试模型</button>
+                  <button type="button" class="mp-btn" id="pe-btn-model-settings">模型设置</button>
+                  <span class="text-[11.5px] text-muted" id="pe-fetched-at">${relTime(p.options.fetchedAt)}</span>
+                  <button type="button" class="mp-btn mp-btn-ghost mp-btn-sm" id="pe-btn-clear-models">清除</button>
+                </div>
+
+                <div class="mt-3 flex flex-wrap items-center gap-x-5 gap-y-2 text-[12.5px] text-fg2">
+                  <label class="flex cursor-pointer items-center gap-2"><input type="checkbox" class="pe-check" id="pe-only-groups" ${p.options.onlyGroups ? 'checked' : ''} />只通过路由分组使用</label>
+                  <label class="flex cursor-pointer items-center gap-2"><input type="checkbox" class="pe-check" id="pe-fetch-auto" ${p.options.fetchModels !== false ? 'checked' : ''} />拉取模型列表</label>
+                </div>
+                <p class="mt-1.5 mb-0 text-[11.5px] text-muted">Agent 看到的是已勾选的模型。${p.options.onlyGroups ? '（当前仅在路由组中可用，不单独出现在 /v1/models）' : ''}</p>
+              </div>
+            </div>
+            <div class="pe-row">
+              <div class="pe-label">端点</div>
+              <div class="pe-ctrl">
+                <div class="flex flex-col gap-1.5 text-[12px]">
+${endpointRowsHtml()}
+                </div>
+                <div class="mt-2.5 flex items-center gap-2">
+                  <button type="button" class="mp-btn" id="pe-btn-test-endpoint">测试</button>
+                  <span id="pe-endpoint-result" class="text-[12px] text-muted"></span>
+                </div>
+              </div>
+            </div>
+
+            <div class="mt-2 pt-3" style="border-top:.5px solid var(--line-2)">
+              <button type="button" id="pe-adv-toggle" class="flex items-center gap-1.5 text-[12.5px] text-fg2">高级 <span id="pe-adv-arrow">${ed.advOpen ? '⌃' : '⌄'}</span></button>
+              <div id="pe-adv-body" class="${advBodyCls}">
+                <div class="grid grid-cols-2 gap-3 max-md:grid-cols-1">
+                  <div><label class="mb-1 block text-[12px] text-muted">Base URL</label><input id="pe-base" class="mp-input mono w-full" value="${esc(p.base_url)}" /></div>
+                  <div><label class="mb-1 block text-[12px] text-muted">API 包类型 npm</label><input id="pe-npm" class="mp-input mono w-full" value="${esc(p.npm || '')}" placeholder="@ai-sdk/openai-compatible" /></div>
+                </div>
+                <div><label class="mb-1 block text-[12px] text-muted">上下文窗口批量设置（如 1m、200k，应用到所有已选模型）</label><div class="flex items-center gap-2"><input id="pe-ctx-batch" class="mp-input mono w-[180px]" placeholder="1m" /><button type="button" class="mp-btn mp-btn-sm" id="pe-ctx-apply">应用到已选</button></div></div>
+                <div><label class="mb-1 block text-[12px] text-muted">自定义请求头 JSON</label><textarea id="pe-headers" rows="2" class="mp-textarea mono w-full">${esc(JSON.stringify(p.headers || {}))}</textarea></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="${footCls}" style="${mode === 'modal' ? 'background:var(--card);border:.5px solid var(--line)' : 'background:var(--bar-bg);border-top:.5px solid var(--line)'}">
+          <div class="flex items-center gap-4">
+            ${ed.isNew ? '' : `<button type="button" class="text-[12.5px]" style="color:var(--red)" id="pe-btn-remove">移除</button>
+            <button type="button" class="mp-btn mp-btn-sm mp-btn-ghost" id="pe-btn-duplicate">再添加一个 ${esc(p.name)}</button>
+            <button type="button" class="mp-btn mp-btn-sm mp-btn-ghost" id="pe-btn-copy">复制</button>`}
+          </div>
+          <div class="flex items-center gap-2">
+            <span id="pe-dirty" class="mr-2 ${ed.dirty ? '' : 'hidden'} text-[11.5px]" style="color:var(--amber)">● 有未保存更改</span>
+            <button type="button" class="mp-btn" id="pe-btn-close">关闭</button>
+            <button type="button" class="mp-btn mp-btn-primary px-4" id="pe-btn-save">保存</button>
+          </div>
+        </div>`
+      drawChips()
+      bindEvents()
+    }
+
+
+    function endpointRowsHtml() {
+      const labels = { chat: 'OpenAI', responses: 'Responses', anthropic: 'Anthropic', gemini: 'Gemini' }
+      const primaryLabel = labels[ed.p.kind] || 'OpenAI'
+      const seen = new Set()
+      const rows = []
+      const push = (label, url, dim) => {
+        const u = String(url || '')
+        if (!u || seen.has(u)) return
+        seen.add(u)
+        rows.push(`<div class="flex items-center gap-3"><span class="w-[68px] flex-none text-muted">${esc(label)}</span><code class="mono ${dim ? 'text-muted' : 'text-fg2'} break-all">${esc(u)}</code></div>`)
+      }
+      push(primaryLabel, ed.p.base_url, false)
+      const eps = ed.p.options.endpoints || {}
+      for (const [k, label] of Object.entries(labels)) if (eps[k] && eps[k] !== ed.p.base_url) push(label, eps[k], true)
+      return rows.join('')
+    }
+
+    function keyRowsHtml() {
+      if (ed.isNew) {
+        const rows = ed.pendingKeys.map((k, i) => {
+          const masked = k.label === '本地服务（免密钥）' ? '本地服务免密钥' : (k.key.length > 9 ? esc(k.key.slice(0, 4)) + '…' + esc(k.key.slice(-3)) : '••••••')
+          return `<div class="flex items-center gap-2.5 px-3 py-2.5 text-[12.5px]" style="border-bottom:.5px solid var(--line-2)"><span class="flex h-4 w-4 items-center justify-center rounded-full border" style="border-color:var(--accent)"><span class="h-2 w-2 rounded-full" style="background:var(--accent)"></span></span><span class="mono text-fg">${masked}</span>${k.label && k.label !== '本地服务（免密钥）' ? `<span class="text-[11.5px] text-muted">${esc(k.label)}</span>` : ''}<span class="mp-badge mp-badge-amber">待保存</span><div class="ml-auto"><button type="button" class="mp-btn mp-btn-sm mp-btn-ghost" data-del-pending="${i}">移除</button></div></div>`
+        }).join('')
+        return rows || ''
+      }
+      if (!ed.keys.length) return '<div class="px-3 py-3 text-[12px] text-muted">暂无账号密钥，点击下方「添加另一个密钥」添加。</div>'
+      return ed.keys.map((k) => `
+        <div class="flex flex-wrap items-center gap-2.5 px-3 py-2.5 text-[12.5px]" style="border-bottom:.5px solid var(--line-2)">
+          <button type="button" class="flex h-4 w-4 flex-none items-center justify-center rounded-full border" style="border-color:${ed.selKeyId === k.id ? 'var(--accent)' : 'var(--line)'}" data-sel-key="${k.id}" title="用作拉取模型的默认密钥">
+            ${ed.selKeyId === k.id ? '<span class="h-2 w-2 rounded-full" style="background:var(--accent)"></span>' : ''}
+          </button>
+          <span class="mono text-fg">${esc(k.secret)}</span>
+          ${k.label && k.label !== `${ed.p.id} key` ? `<span class="text-[11.5px] text-muted">${esc(k.label)}</span>` : ''}
+          <button type="button" class="mp-badge" data-rename-key="${k.id}" data-label="${esc(k.label)}" style="cursor:pointer">加备注</button>
+          <span class="mp-badge">任意协议</span>
+          <span class="text-[11.5px] text-muted">优先级 ${k.priority} · 权重 ${k.weight}</span>
+          <div class="ml-auto flex items-center gap-2">
+            <span class="mp-badge ${k.enabled ? 'mp-badge-green' : ''}">${k.enabled ? '使用中' : '已停用'}</span>
+            <button type="button" class="mp-btn mp-btn-sm mp-btn-ghost" data-del-key="${k.id}">删</button>
+          </div>
+        </div>`).join('')
+    }
+
+    function patternChipsHtml() {
+      const pats = ed.p.options.modelPatterns || []
+      return pats.map((p, i) => `<span class="mp-badge mono font-normal" style="background:var(--accent-soft);color:var(--accent)">模式 ${esc(p)} <button type="button" data-rm-pat="${i}" style="margin-left:4px">✕</button></span>`).join('')
+    }
+
+    function matchesSearch(m) {
+      const raw = String(ed.searchQuery || '').trim()
+      if (!raw) return true
+      const id = String(m.id || '').toLowerCase()
+      const nm = String(m.name || '').toLowerCase()
+      if (raw.startsWith('re:')) {
+        try { return new RegExp(raw.slice(3), 'i').test(m.id) || new RegExp(raw.slice(3), 'i').test(m.name || '') } catch { return false }
+      }
+      if (raw.includes('*')) {
+        try {
+          const re = new RegExp('^' + raw.toLowerCase().split('*').map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$')
+          return re.test(id) || re.test(nm)
+        } catch { return false }
+      }
+      const q = raw.toLowerCase()
+      return id.includes(q) || nm.includes(q)
+    }
+
+    function updateCountLabel() {
+      const cnt = document.getElementById('pe-model-count')
+      if (!cnt) return
+      const sel = ed.p.models.filter((x) => !x.disabled).length
+      const hasQ = Boolean(String(ed.searchQuery || '').trim())
+      const visCount = hasQ ? computeVisible().length : 0
+      cnt.textContent = `已选 ${sel} / 共 ${ed.p.models.length} 个模型` + (hasQ ? `（筛选匹配 ${visCount} 个）` : '')
+    }
+
+    function computeVisible() {
+      const all = ed.p.models || []
+      const hasSearch = Boolean(String(ed.searchQuery || '').trim())
+      let base = hasSearch ? [...all] : all
+      if (ed.filterTab === 'selected' && !hasSearch) base = all.filter((m) => !m.disabled)
+      else if (ed.filterTab === 'latest') {
+        const byFam = new Map()
+        for (const m of all) {
+          const f = m.family || 'other'
+          if (!byFam.has(f)) byFam.set(f, [])
+          byFam.get(f).push(m)
+        }
+        base = [...byFam.values()].map((arr) => [...arr].sort((a, b) => String(b.id).localeCompare(String(a.id), undefined, { numeric: true }))[0]).filter(Boolean)
+      } else if (ed.filterTab === 'used') {
+        base = all.filter((m) => (usageCounts[m.id] || 0) > 0).sort((a, b) => (usageCounts[b.id] || 0) - (usageCounts[a.id] || 0))
+      }
+      if (ed.catFilter !== '全部') {
+        const c = ed.catFilter
+        base = base.filter((m) => c === '免费' ? (m.free || (m.categories || []).includes('免费')) : (m.categories || []).includes(c))
+      }
+      if (ed.famFilter) base = base.filter((m) => (m.family || 'other') === ed.famFilter)
+      base = base.filter(matchesSearch)
+      return base
+    }
+
+    function drawChips() {
+      const box = document.getElementById('pe-chips-box')
+      if (!box) return
+      const all = ed.p.models || []
+      const hasSearch = Boolean(String(ed.searchQuery || '').trim())
+      const shownBase = computeVisible()
+      // Track original indices in ed.p.models for toggling
+      const chipHtml = (m) => {
+        const idx = ed.p.models.indexOf(m)
+        const on = !m.disabled
+        const tag = ed.filterTab === 'used' && usageCounts[m.id] ? `${usageCounts[m.id]}次` : contextLabelOf(m.limit?.context)
+        const title = `系列: ${m.family || 'other'} · 分类: ${(m.categories || []).join('/') || '文本'}（点击${on ? '取消勾选' : '勾选'}）`
+        return `<button type="button" class="mp-model-chip ${on ? 'on' : ''}" data-vi="${idx}" title="${esc(title)}">${on ? '✓ ' : ''}${window.brandIconHtml ? window.brandIconHtml(m.id, 14) : ""}<span>${esc(m.name || m.id)}</span>${tag ? `<span class="mp-chip-tag">${esc(tag)}</span>` : ''}</button>`
+      }
+
+      let html = ''
+      if (ed.filterTab === 'selected' && !ed.showRest && !hasSearch) {
+        // Show selected models matching filters, plus optional "显示其余 N 个" button
+        const selShown = shownBase
+        const restCount = all.filter((m) => m.disabled).filter((m) => (!ed.famFilter || (m.family || 'other') === ed.famFilter) && (ed.catFilter === '全部' || (ed.catFilter === '免费' ? m.free : (m.categories || []).includes(ed.catFilter)))).length
+        html = selShown.map(chipHtml).join('') || ''
+        if (restCount > 0) html += `<button type="button" class="mp-btn mp-btn-sm mp-btn-ghost rounded-full" id="pe-show-rest">显示其余 ${restCount} 个</button>`
+        if (!html) html = '<span class="text-[12px] text-muted">尚未勾选模型。切换到「供应商列表」勾选，或点击「重新获取模型」。</span>'
+      } else {
+        html = shownBase.map(chipHtml).join('') || `<span class="text-[12px] text-muted">${hasSearch ? '没有匹配搜索词的模型。' : '当前分类/筛选条件下没有模型。'}</span>`
+        if (ed.filterTab === 'selected' && ed.showRest) html += `<button type="button" class="mp-btn mp-btn-sm mp-btn-ghost rounded-full" id="pe-show-rest">收起</button>`
+      }
+      box.innerHTML = html
+      const hint = document.getElementById('pe-filter-hint')
+      if (hint) {
+        const vis = computeVisible().length
+        const hasScope = hasSearch || ed.catFilter !== '全部' || Boolean(ed.famFilter)
+        hint.textContent = hasScope
+          ? `当前筛选范围：${vis} 个模型（「全选 / 全不选」只影响这 ${vis} 个；「仅选筛选结果」只保留这 ${vis} 个，其余取消）`
+          : `未设筛选：当前共 ${all.length} 个模型，点 chip 直接切换勾选状态`
+      }
+
+      box.querySelectorAll('[data-vi]').forEach((btn) => {
+        btn.onclick = () => {
+          const m = ed.p.models[Number(btn.dataset.vi)]
+          if (!m) return
+          m.disabled = !m.disabled
+          markDirty()
+          drawChips()
+          updateCountLabel()
+        }
+      })
+      const restBtn = document.getElementById('pe-show-rest')
+      if (restBtn) restBtn.onclick = () => { ed.showRest = !ed.showRest; drawChips() }
+    }
+
+    function showInlineErr(msg) {
+      const b = document.getElementById('pe-inline-error')
+      if (b) { b.textContent = msg; b.classList.remove('hidden') }
+      else toast(msg, 'error')
+    }
+
+    async function saveProvider(silent = true, closeAfter = false) {
+      const p = ed.p
+      const hText = document.getElementById('pe-headers')?.value
+      let headers = p.headers || {}
+      if (hText !== undefined) {
+        try { headers = JSON.parse(hText || '{}') } catch { throw new Error('自定义请求头不是合法 JSON') }
+      }
+      const baseVal = document.getElementById('pe-base')?.value.trim() || p.base_url
+      const options = { ...p.options, planMode: ed.planMode, onlyGroups: Boolean(document.getElementById('pe-only-groups')?.checked), fetchModels: Boolean(document.getElementById('pe-fetch-auto')?.checked) }
+
+      if (ed.isNew) {
+        const targetId = (document.getElementById('pe-id')?.value || '').trim()
+        const nameVal = (document.getElementById('pe-name')?.value || '').trim() || p.name
+        if (!targetId) throw new Error('请填写供应商 ID（在 ID 一栏输入英文标识）')
+        if (!baseVal) throw new Error('请填写 Base URL（可在高级设置中修改）')
+        // Include any key typed into the inline input but not yet clicked "+ 添加"
+        const typedKey = document.getElementById('pe-new-key')?.value.trim()
+        const typedLabel = document.getElementById('pe-new-key-label')?.value.trim() || ''
+        const toSave = ed.pendingKeys.slice()
+        if (typedKey && !toSave.some((k) => k.key === typedKey)) toSave.push({ key: typedKey, label: typedLabel })
+        const existing = await api('/providers')
+        if (existing.some((x) => x.id === targetId)) throw new Error(`供应商 ID "${targetId}" 已存在，请换一个新的 ID（或返回列表点击已有供应商编辑）`)
+
+        const r = await api('/providers', { method: 'POST', body: JSON.stringify({ id: targetId, name: nameVal, kind: p.kind, baseUrl: baseVal, npm: document.getElementById('pe-npm')?.value.trim() || p.npm, models: p.models, headers, options, apiKey: toSave[0]?.key || undefined }) })
+        for (const extra of toSave.slice(1)) {
+          if (extra.key === 'local' && r.options?.noKey) continue
+          await api('/providers/' + encodeURIComponent(r.id) + '/keys', { method: 'POST', body: JSON.stringify({ key: extra.key, label: extra.label || undefined }) })
+        }
+        ed.isNew = false
+        ed.p = structuredClone(r)
+        ed.p.options = { ...ed.p.options, ...options }
+        ed.keys = await api('/providers/' + encodeURIComponent(r.id) + '/keys')
+        ed.pendingKeys = []
+        ed.selKeyId = ed.keys[0]?.id || ''
+        ed.dirty = false
+        ed.original = structuredClone(ed.p)
+        if (!silent) toast('供应商已保存' + (r.fetchedCount ? `，并拉取了 ${r.fetchedCount} 个模型` : ''))
+        if (closeAfter && ctx.onSaved) { ctx.onSaved(r); return r }
+        if (!closeAfter) { draw(); if (ctx.onSavedBackground) ctx.onSavedBackground(r) }
+        return r
+      }
+
+      const payload = { name: document.getElementById('pe-name')?.value.trim() || p.name, baseUrl: baseVal, npm: document.getElementById('pe-npm')?.value.trim() || p.npm, kind: p.kind, enabled: p.enabled, models: p.models, options, headers }
+      return api('/providers/' + encodeURIComponent(p.id), { method: 'PUT', body: JSON.stringify(payload) }).then((saved) => {
+        ed.p = structuredClone(saved)
+        ed.p.options = { ...ed.p.options, ...payload.options, ...saved.options }
+        ed.original = structuredClone(ed.p)
+        ed.dirty = false
+        if (!silent) toast('供应商已保存')
+        return saved
+      })
+    }
+
+    function bindEvents() {
+      const on = (id, fn) => { const el = document.getElementById(id); if (el) el.onclick = fn }
+
+      document.getElementById('pe-back').onclick = () => ctx.onBack()
+      document.getElementById('pe-btn-close').onclick = () => ctx.onBack()
+      on('pe-enabled-switch', (e) => {
+        ed.p.enabled = !ed.p.enabled
+        e.currentTarget.setAttribute('aria-checked', String(ed.p.enabled))
+        markDirty()
+      })
+      on('pe-plan-seg', () => {})
+      const regInline = document.getElementById('pe-region-inline')
+      if (regInline) regInline.onchange = () => {
+        const reg = ed.presetInfo.regions.find((r) => r.id === regInline.value)
+        if (reg) {
+          applyRegionToDraft(ed.p, reg)
+          ed.planMode = ed.p.options.planMode || 'payg'
+          markDirty()
+          draw()
+        } else {
+          // back to preset default endpoints
+          const pr = ed.presetInfo
+          ed.p.base_url = pr.baseUrl; ed.p.kind = pr.kind; ed.p.npm = pr.npm
+          ed.p.options.endpoints = pr.endpoints || {}; ed.p.options.anthropicUrl = pr.anthropicUrl || ''
+          delete ed.p.options.regionId
+          ed.planMode = /coding/i.test(pr.baseUrl) ? 'coding' : 'payg'
+          ed.p.options.planMode = ed.planMode
+          markDirty(); draw()
+        }
+      }
+      document.querySelectorAll('#pe-plan-seg button').forEach((b) => b.onclick = () => {
+        ed.planMode = b.dataset.plan
+        document.querySelectorAll('#pe-plan-seg button').forEach((x) => x.classList.toggle('on', x === b))
+        markDirty()
+      })
+      document.querySelectorAll('#pe-view-seg button').forEach((b) => b.onclick = () => {
+        ed.filterTab = b.dataset.vt
+        document.querySelectorAll('#pe-view-seg button').forEach((x) => x.classList.toggle('on', x === b))
+        drawChips()
+      })
+      document.getElementById('pe-fam-sel').onchange = (e) => { ed.famFilter = e.target.value; drawChips() }
+      document.querySelectorAll('[data-cat-f]').forEach((b) => b.onclick = () => {
+        ed.catFilter = b.dataset.catF
+        document.querySelectorAll('[data-cat-f]').forEach((x) => x.className = 'mp-badge' + (x.dataset.catF === ed.catFilter ? ' mp-badge-accent' : ''))
+        drawChips()
+      })
+
+      const mq = document.getElementById('pe-model-q')
+      if (mq) mq.oninput = () => { ed.searchQuery = mq.value; drawChips(); updateCountLabel() }
+      on('pe-select-all', () => {
+        const targets = computeVisible()
+        for (const m of targets) m.disabled = false
+        markDirty(); drawChips(); updateCountLabel()
+        if (String(ed.searchQuery || '').trim()) toast(`已勾选当前筛选出的 ${targets.length} 个模型`)
+      })
+      on('pe-select-none', () => {
+        const targets = computeVisible()
+        for (const m of targets) m.disabled = true
+        markDirty(); drawChips(); updateCountLabel()
+        if (String(ed.searchQuery || '').trim()) toast(`已取消勾选当前筛选出的 ${targets.length} 个模型`)
+      })
+      on('pe-only-filter', () => {
+        const targets = new Set(computeVisible())
+        for (const m of ed.p.models) m.disabled = !targets.has(m)
+        markDirty(); drawChips(); updateCountLabel()
+        toast(`已只保留筛选出的 ${targets.size} 个模型，其余已取消勾选（点击「保存」生效）`)
+      })
+
+      on('pe-btn-pattern', () => {
+        const pat = document.getElementById('pe-pattern').value.trim()
+        if (!pat) return toast('请输入模型匹配模式，如 *glm*', 'error')
+        let count = 0
+        for (const m of ed.p.models) { if (matchPattern(pat, m.id)) { m.disabled = false; count++ } }
+        if (!ed.p.options.modelPatterns) ed.p.options.modelPatterns = []
+        if (!ed.p.options.modelPatterns.includes(pat)) ed.p.options.modelPatterns.push(pat)
+        document.getElementById('pe-pattern').value = ''
+        document.getElementById('pe-patterns').innerHTML = patternChipsHtml()
+        bindPatternRemovers()
+        document.getElementById('pe-model-count').textContent = `已选 ${ed.p.models.filter((x) => !x.disabled).length} / 共 ${ed.p.models.length} 个模型`
+        markDirty(); drawChips()
+        toast(count ? `模式命中并勾选了 ${count} 个模型` : '当前列表未命中已有模型，模式已保存，拉取新模型时会自动匹配')
+      })
+      bindPatternRemovers()
+
+      on('pe-btn-add-id', () => {
+        const inp = document.getElementById('pe-add-id')
+        const ids = inp.value.split(',').map((s) => s.trim()).filter(Boolean)
+        if (!ids.length) return
+        for (const id of ids) {
+          const existing = ed.p.models.find((m) => m.id === id)
+          if (existing) existing.disabled = false
+          else ed.p.models.push({ id, name: id, disabled: false, manual: true })
+        }
+        inp.value = ''
+        markDirty(); drawChips(); draw()
+        toast(`已添加 ${ids.length} 个模型到勾选列表`)
+      })
+
+      on('pe-btn-fetch', async () => {
+        const btn = document.getElementById('pe-btn-fetch')
+        btn.disabled = true; btn.textContent = '获取中…'
+        try {
+          // Persist current selection/settings first so backend merge preserves selection
+          await saveProvider(true, false)
+          const r = await api('/providers/' + encodeURIComponent(ed.p.id) + '/fetch-models', { method: 'POST', body: JSON.stringify({ keyId: ed.selKeyId || undefined }) })
+          ed.p.models = r.models
+          ed.p.options.fetchedAt = r.fetchedAt
+          ed.original = structuredClone(ed.p)
+          ed.dirty = false
+          draw()
+          toast(`已拉取 ${r.fetchedCount} 个模型（共 ${r.total} 个可选）`)
+        } catch (e) { toast('获取模型失败：' + e.message, 'error') }
+        finally { const b = document.getElementById('pe-btn-fetch'); if (b) { b.disabled = false; b.textContent = '重新获取模型' } }
+      })
+
+      on('pe-btn-clear-models', () => {
+        confirmBox('清除已拉取的模型列表', '将从列表中移除由 /models 拉取的模型（手动添加的模型会保留），并清除「供应商列表」时间标记。', async () => {
+          const kept = ed.p.models.filter((m) => !m.fetched)
+          const manualOptions = { ...ed.p.options, fetchedAt: undefined }
+          await api('/providers/' + encodeURIComponent(ed.p.id), { method: 'PUT', body: JSON.stringify({ models: kept, options: manualOptions }) })
+          ed.p.models = kept
+          ed.p.options.fetchedAt = undefined
+          draw()
+          toast('已清除拉取的模型列表')
+        })
+      })
+
+      on('pe-btn-test-models', async () => {
+        if (ed.isNew) { try { await saveProvider(true, false) } catch (e) { return showInlineErr('请先保存供应商后再测试模型：' + e.message) } }
+        const selected = ed.p.models.filter((m) => !m.disabled).slice(0, 12)
+        if (!selected.length) return toast('请先勾选至少一个模型再测试', 'error')
+        openModal({
+          title: `测试选中的 ${selected.length} 个模型`, hideOk: true, wide: true,
+          body: '<div id="tm-results" class="flex flex-col gap-1.5"></div>',
+          onMount(body) {
+            const box = body.querySelector('#tm-results')
+            box.innerHTML = selected.map((m, i) => `<div id="tm-row-${i}" class="flex items-center justify-between rounded-[7px] bg-pill px-3 py-2 text-[12.5px]"><span class="mono">${esc(m.id)}</span><span class="text-muted">排队中…</span></div>`).join('')
+            ;(async () => {
+              for (let i = 0; i < selected.length; i++) {
+                const row = document.getElementById('tm-row-' + i)
+                if (row) row.lastElementChild.innerHTML = '<span style="color:var(--accent)">测试中…</span>'
+                try {
+                  const r = await api('/providers/' + encodeURIComponent(ed.p.id) + '/test', { method: 'POST', body: JSON.stringify({ model: selected[i].id, maxTokens: 16 }) })
+                  if (row) row.lastElementChild.innerHTML = r.ok ? `<span style="color:var(--green)">✓ ${r.ms} ms</span>` : `<span style="color:var(--red)">✕ ${r.status} ${esc(JSON.stringify(r.response?.error || '').slice(0, 80))}</span>`
+                } catch (e) {
+                  if (row) row.lastElementChild.innerHTML = `<span style="color:var(--red)">✕ ${esc(e.message.slice(0, 80))}</span>`
+                }
+              }
+            })()
+          },
+        })
+      })
+
+      on('pe-btn-model-settings', () => {
+        const models = ed.p.models || []
+        if (!models.length) return toast('模型列表为空', 'error')
+        openModal({
+          title: '模型设置（上下文 / 推理 / 价格 / 分类标签）', okText: '应用到模型',
+          body: `
+            <div class="flex flex-col gap-3">
+              <div><label class="mb-1 block text-[12px] text-muted">选择要修改的模型</label><select id="ms-id" class="mp-select mono w-full">${models.map((m, i) => `<option value="${i}">${esc(m.id)}</option>`).join('')}</select></div>
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="mb-1 block text-[12px] text-muted">上下文窗口（如 200000 或 1m）</label><input id="ms-ctx" class="mp-input mono w-full" /></div>
+                <div><label class="mb-1 block text-[12px] text-muted">最大输出 tokens</label><input id="ms-out" type="number" class="mp-input mono w-full" /></div>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="mb-1 block text-[12px] text-muted">输入价格 $/百万 tokens</label><input id="ms-pin" type="number" step="0.01" class="mp-input mono w-full" /></div>
+                <div><label class="mb-1 block text-[12px] text-muted">输出价格 $/百万 tokens</label><input id="ms-pout" type="number" step="0.01" class="mp-input mono w-full" /></div>
+              </div>
+              <div class="flex items-center gap-5">
+                <label class="flex items-center gap-2 text-[12.5px]"><input type="checkbox" id="ms-reasoning" class="pe-check" />支持推理 reasoning</label>
+                <label class="flex items-center gap-2 text-[12.5px]"><input type="checkbox" id="ms-free" class="pe-check" />套餐免费模型 free</label>
+              </div>
+              <div><label class="mb-1 block text-[12px] text-muted">自定义展示标签 tag（最多 16 字）</label><input id="ms-tag" class="mp-input w-full" maxlength="16" /></div>
+            </div>`,
+          onMount(body) {
+            const fill = () => {
+              const m = models[Number(body.querySelector('#ms-id').value)]
+              body.querySelector('#ms-ctx').value = m.limit?.context || ''
+              body.querySelector('#ms-out').value = m.limit?.output || ''
+              body.querySelector('#ms-pin').value = m.cost?.input ?? ''
+              body.querySelector('#ms-pout').value = m.cost?.output ?? ''
+              body.querySelector('#ms-reasoning').checked = Boolean(m.reasoning)
+              body.querySelector('#ms-free').checked = Boolean(m.free)
+              body.querySelector('#ms-tag').value = m.tag || ''
+            }
+            body.querySelector('#ms-id').onchange = fill
+            fill()
+          },
+          async onOk(body) {
+            const m = ed.p.models[Number(body.querySelector('#ms-id').value)]
+            const ctxVal = parseContextSize(body.querySelector('#ms-ctx').value) || undefined
+            m.limit = { ...(m.limit || {}), context: ctxVal, output: Number(body.querySelector('#ms-out').value || 0) || undefined }
+            const pin = body.querySelector('#ms-pin').value, pout = body.querySelector('#ms-pout').value
+            if (pin !== '' || pout !== '') m.cost = { ...(m.cost || {}), input: Number(pin || 0), output: Number(pout || 0) }
+            m.reasoning = body.querySelector('#ms-reasoning').checked
+            m.free = body.querySelector('#ms-free').checked
+            m.tag = body.querySelector('#ms-tag').value.trim() || undefined
+            markDirty(); draw()
+            toast('模型参数已更新，点击底部「保存」持久化')
+            return undefined
+          },
+        })
+      })
+
+      on('pe-btn-test-endpoint', async (e) => {
+        const btn = e.currentTarget; btn.disabled = true; btn.textContent = '测试中…'
+        const out = document.getElementById('pe-endpoint-result')
+        out.textContent = ''
+        try {
+          await saveProvider(true, false)
+          const r = await api('/providers/' + encodeURIComponent(ed.p.id) + '/test', { method: 'POST', body: '{}' })
+          if (r.ok) out.innerHTML = `<span style="color:var(--green)">✓ 连接正常（${r.ms} ms，模型 ${esc(r.model)}）</span>`
+          else out.innerHTML = `<span style="color:var(--red)">✕ 请求失败（HTTP ${r.status}）：${esc(JSON.stringify(r.response?.error || r.response).slice(0, 120))}</span>`
+        } catch (err) { out.innerHTML = `<span style="color:var(--red)">✕ ${esc(err.message)}</span>` }
+        finally { btn.disabled = false; btn.textContent = '测试' }
+      })
+
+      on('pe-only-groups', () => markDirty()); on('pe-fetch-auto', () => markDirty())
+      on('pe-adv-toggle', () => {
+        const b = document.getElementById('pe-adv-body')
+        b.classList.toggle('hidden'); b.classList.toggle('flex')
+        const ar = document.getElementById('pe-adv-arrow')
+        if (ar) ar.textContent = b.classList.contains('flex') ? '⌃' : '⌄'
+      })
+      on('pe-ctx-apply', () => {
+        const ctxSize = parseContextSize(document.getElementById('pe-ctx-batch').value)
+        if (!ctxSize) return toast('无法识别的窗口大小，示例：1m 或 200000', 'error')
+        let n = 0
+        for (const m of ed.p.models) if (!m.disabled) { m.limit = { ...(m.limit || {}), context: ctxSize }; n++ }
+        markDirty(); drawChips(); toast(`已将 ${n} 个已选模型的上下文窗口设为 ${contextLabelOf(ctxSize)}`)
+      })
+
+      // Account key box interactions
+      on('pe-toggle-addkey', () => {
+        if (ed.isNew) { document.getElementById('pe-addkey-inline').classList.remove('hidden'); document.getElementById('pe-new-key')?.focus(); return }
+        document.getElementById('pe-addkey-inline').classList.toggle('hidden')
+      })
+      on('pe-submit-key', async () => {
+        const keyEl = document.getElementById('pe-new-key')
+        const labelEl = document.getElementById('pe-new-key-label')
+        const key = keyEl.value.trim()
+        if (!key) return toast('请输入 API Key', 'error')
+        if (ed.isNew) {
+          ed.pendingKeys.push({ key, label: labelEl.value.trim() })
+          keyEl.value = ''; labelEl.value = ''
+          document.getElementById('pe-key-list').innerHTML = keyRowsHtml()
+          bindKeyRows()
+          markDirty()
+          toast('已加入待保存密钥（点击底部「保存」一并写入）')
+          return
+        }
+        try {
+          await api('/providers/' + encodeURIComponent(ed.p.id) + '/keys', { method: 'POST', body: JSON.stringify({ key, label: labelEl.value.trim() || undefined }) })
+          ed.keys = await api('/providers/' + encodeURIComponent(ed.p.id) + '/keys')
+          ed.selKeyId = ed.selKeyId || ed.keys[0]?.id || ''
+          document.getElementById('pe-key-list').innerHTML = keyRowsHtml()
+          keyEl.value = ''; labelEl.value = ''
+          document.getElementById('pe-addkey-inline').classList.add('hidden')
+          bindKeyRows()
+          toast('已添加另一个密钥')
+        } catch (e) { toast(e.message, 'error') }
+      })
+      bindKeyRows()
+
+      // Footer actions
+      on('pe-btn-save', async () => {
+        const btn = document.getElementById('pe-btn-save')
+        try {
+          btn.disabled = true; btn.textContent = '保存中…'
+          const eb = document.getElementById('pe-inline-error'); if (eb) eb.classList.add('hidden')
+          if (ed.isNew) {
+            await saveProvider(false, true)
+          } else {
+            const saved = await saveProvider(false)
+            if (mode === 'modal' && ctx.onSaved) ctx.onSaved(saved)
+            else { const dot = document.getElementById('pe-dirty'); if (dot) dot.classList.add('hidden') }
+          }
+        } catch (e) {
+          showInlineErr('保存失败：' + e.message)
+        } finally {
+          const b2 = document.getElementById('pe-btn-save')
+          if (b2) { b2.disabled = false; b2.textContent = '保存' }
+        }
+      })
+      on('pe-btn-remove', () => confirmBox('移除供应商', `确定移除供应商 ${ed.p.id} 及其所有密钥？`, async () => {
+        await api('/providers/' + encodeURIComponent(ed.p.id), { method: 'DELETE' })
+        toast('供应商已移除')
+        ctx.onBack()
+      }))
+      on('pe-btn-duplicate', () => {
+        ctx.openAddModal?.(ed.p.options?.presetId || ed.p.id)
+      })
+      on('pe-btn-copy', async () => {
+        try {
+          const newId = (ed.p.id + '-copy').slice(0, 48)
+          const r = await api('/providers', { method: 'POST', body: JSON.stringify({ id: newId, name: ed.p.name + ' (副本)', baseUrl: ed.p.base_url, kind: ed.p.kind, npm: ed.p.npm, models: ed.p.models, headers: ed.p.headers, options: ed.p.options }) })
+          const firstKey = ed.keys[0]
+          if (firstKey) { /* secrets masked via API; user re-enters key on new provider */ }
+          toast('已复制为新供应商 ' + r.id + '（请在新供应商处重新添加密钥）')
+          ctx.openEditor(r.id)
+        } catch (e) { toast('复制失败：' + e.message, 'error') }
+      })
+      void fetchKeyListNote()
+    }
+
+    function bindKeyRows() {
+      document.querySelectorAll('[data-del-pending]').forEach((b) => b.onclick = () => {
+        ed.pendingKeys.splice(Number(b.dataset.delPending), 1)
+        document.getElementById('pe-key-list').innerHTML = keyRowsHtml()
+        bindKeyRows()
+        markDirty()
+      })
+      document.querySelectorAll('[data-sel-key]').forEach((b) => b.onclick = () => { ed.selKeyId = b.dataset.selKey; document.getElementById('pe-key-list').innerHTML = keyRowsHtml(); bindKeyRows() })
+      document.querySelectorAll('[data-del-key]').forEach((b) => b.onclick = () => confirmBox('删除密钥', '确定删除该账号密钥？', async () => {
+        await api('/keys/' + encodeURIComponent(b.dataset.delKey), { method: 'DELETE' })
+        ed.keys = await api('/providers/' + encodeURIComponent(ed.p.id) + '/keys')
+        document.getElementById('pe-key-list').innerHTML = keyRowsHtml(); bindKeyRows()
+        toast('密钥已删除')
+      }))
+      document.querySelectorAll('[data-rename-key]').forEach((b) => b.onclick = () => openModal({
+        title: '密钥备注', okText: '保存',
+        body: `<input id="kr-label" class="mp-input w-full" value="${esc(b.dataset.label || '')}" placeholder="例如 主账号 / Coding Plan" />`,
+        async onOk() {
+          await api('/keys/' + encodeURIComponent(b.dataset.renameKey), { method: 'PUT', body: JSON.stringify({ label: document.getElementById('kr-label').value.trim() || ed.p.id + ' key' }) })
+          ed.keys = await api('/providers/' + encodeURIComponent(ed.p.id) + '/keys')
+          document.getElementById('pe-key-list').innerHTML = keyRowsHtml(); bindKeyRows()
+          toast('备注已保存')
+        },
+      }))
+    }
+
+    function bindPatternRemovers() {
+      document.querySelectorAll('[data-rm-pat]').forEach((b) => b.onclick = () => {
+        ed.p.options.modelPatterns.splice(Number(b.dataset.rmPat), 1)
+        document.getElementById('pe-patterns').innerHTML = patternChipsHtml()
+        bindPatternRemovers()
+        markDirty()
+      })
+    }
+
+    async function fetchKeyListNote() {}
+
+    draw()
+  }
+
+  return { render }
+};
