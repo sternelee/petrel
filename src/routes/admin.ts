@@ -29,6 +29,8 @@ import {
   parseStoredAuth,
   savePluginControl,
   type PluginControlMap,
+  getFreshPluginAuth,
+  makeScopedClient,
 } from "../plugins/runtime";
 import { Masker } from "../gateway/redact";
 import {
@@ -550,23 +552,123 @@ adminApp.delete("/gateway-keys/:id", async (c) => {
 adminApp.get("/usage", async (c) => {
   const period = c.req.query("period") || "24h";
   const now = Date.now();
-  const since =
-    period === "today"
-      ? new Date().setHours(0, 0, 0, 0)
-      : period === "7d"
-        ? now - 7 * 864e5
-        : period === "30d"
-          ? now - 30 * 864e5
-          : now - 864e5;
+  const since = period === "today" ? new Date().setHours(0,0,0,0) : period === "7d" ? now - 7*864e5 : period === "30d" ? now - 30*864e5 : now - 864e5;
   const db = c.env.DB;
   return c.json({
     summary: await usageSummary(db, since),
-    recent: await usageRecent(
-      db,
-      Number(c.req.query("limit") || 50),
-      c.req.query("provider") || undefined,
-    ),
+    recent: await usageRecent(db, Number(c.req.query("limit") || 50), c.req.query("provider") || undefined, since),
   });
+});
+
+function readDotPath(obj: unknown, path: string): unknown {
+  let cur: any = obj;
+  for (const part of path.split(".").filter(Boolean)) {
+    if (cur === null || cur === undefined) return undefined;
+    cur = cur[Array.isArray(cur) && /^\d+$/.test(part) ? Number(part) : part];
+  }
+  return cur;
+}
+
+// Combined Allowances feed for Usage overview: plugin plan quotas + provider balances/period usage
+adminApp.get("/allowances", async (c) => {
+  const db = c.env.DB;
+  const period = c.req.query("period") || "24h";
+  const now = Date.now();
+  const since = period === "today" ? new Date().setHours(0,0,0,0) : period === "7d" ? now - 7*864e5 : period === "30d" ? now - 30*864e5 : now - 864e5;
+  const rt = await getPluginRuntime(db);
+  const [quotas, usage, providers, allKeys] = await Promise.all([
+    collectPluginQuotas(db, rt),
+    usageSummary(db, since),
+    listProviders(db),
+    listKeys(db),
+  ]);
+  const statByProv = new Map<string, AnyObj>();
+  for (const row of ((usage as AnyObj).byProvider || []) as AnyObj[]) statByProv.set(String(row.provider_id), row);
+
+  const cards: AnyObj[] = [];
+  const coveredPluginIds = new Set<string>();
+  for (const q of quotas as AnyObj[]) {
+    coveredPluginIds.add(String(q.provider));
+    cards.push({
+      kind: "plugin",
+      provider: q.provider,
+      providerName: rt.providers[q.provider]?.name || q.provider,
+      keyId: q.account_id,
+      accountLabel: q.account,
+      user: q.user || undefined,
+      plan: q.plan || undefined,
+      until: q.until || undefined,
+      renew: q.renew || undefined,
+      balance: q.balance,
+      error: q.error || undefined,
+      signIn: q.signIn || undefined,
+      windows: Array.isArray(q.windows) ? q.windows : [],
+      actions: Array.isArray(q.actions) ? q.actions.slice(0, 4) : [],
+      stats: statByProv.get(String(q.provider)) || null,
+    });
+  }
+
+  for (const p of providers) {
+    if (!p.enabled) continue;
+    const isPluginProvider = p.kind === "plugin" || p.plugin_id;
+    // For plugin providers: if auth.usage covered its accounts, skip generic duplicate unless provider itself has extra keys shown separately
+    if (isPluginProvider && coveredPluginIds.has(p.id) && !(quotas as AnyObj[]).some((q) => q.provider === p.id && q.error)) continue;
+    const keys = allKeys.filter((k) => k.provider_id === p.id);
+    const balanceWindows: AnyObj[] = [];
+    const balanceUrl = String(p.options?.balanceUrl || "");
+    const balancePath = String(p.options?.balancePath || "");
+    if (balanceUrl && keys.length && !isPluginProvider) {
+      const firstKey = keys.find((k) => k.enabled) || keys[0];
+      try {
+        const r = await fetch(balanceUrl, {
+          headers: { Authorization: `Bearer ${firstKey.secret}`, "content-type": "application/json" },
+          signal: AbortSignal.timeout(8000),
+        });
+        const data = await r.json().catch(() => null);
+        const raw = balancePath ? readDotPath(data, balancePath) : readDotPath(data, "balance") ?? readDotPath(data, "data.balance") ?? readDotPath(data, "total_balance");
+        const num = Number(raw);
+        if (raw !== undefined && raw !== null && !Number.isNaN(num)) {
+          balanceWindows.push({ name: "余额", balance: num, unit: p.options?.balanceUnit || "", balanceText: p.options?.balancePrefix ? String(p.options.balancePrefix) + num : undefined });
+        }
+      } catch {}
+    }
+    cards.push({
+      kind: isPluginProvider ? "plugin-local" : "provider",
+      provider: p.id,
+      providerName: p.name,
+      keyCount: keys.length,
+      stats: statByProv.get(p.id) || null,
+      budgetTokens: Number(p.options?.tokenBudget || 0) || 0,
+      windows: balanceWindows,
+    });
+  }
+
+  // Also show balance/budget card for plugin accounts that had no auth.usage at all (keys exist on non-covered plugin providers)
+  return c.json({ period, since, cards, totals: usage, hasCheckin: [...rt.authHooks.values()].some((a) => Boolean(a.checkin)) });
+});
+
+adminApp.post("/plugins/:pid/accounts/:keyId/action", async (c) => {
+  const db = c.env.DB;
+  const pid = c.req.param("pid");
+  const keyId = c.req.param("keyId");
+  const body = (await c.req.json().catch(() => ({}))) as AnyObj;
+  const actionId = String(body.id || "");
+  if (!/^[a-z0-9_-]{1,40}$/.test(actionId)) return c.json({ error: { message: "Invalid action id" } }, 400);
+  const rt = await getPluginRuntime(db);
+  const authHook = rt.authHooks.get(pid);
+  if (!authHook?.action) return c.json({ error: { message: "Plugin has no action hook" } }, 400);
+  const keyRow = (await listKeys(db, pid)).find((k) => k.id === keyId);
+  if (!keyRow) return c.json({ error: { message: "Account not found" } }, 404);
+  try {
+    const auth = await getFreshPluginAuth(db, keyRow, authHook);
+    let live = auth;
+    const client = makeScopedClient(db, keyRow, () => live, (v) => { live = v; });
+    void client;
+    const res = await authHook.action(async () => live, { id: pid }, { id: actionId, signal: AbortSignal.timeout(30000) });
+    return c.json(res || { message: "完成" });
+  } catch (e) {
+    return c.json({ error: { message: e instanceof Error ? e.message : String(e) } }, 400);
+  }
 });
 
 // ---- Redaction ----

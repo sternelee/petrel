@@ -598,24 +598,36 @@ export async function usageSummary(
     )
     .bind(sinceMs)
     .all();
-  return { period_start: sinceMs, ...(totals || {}), models: byModel || [] };
+  const { results: byProvider } = await db
+    .prepare(
+      `SELECT provider_id, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens, SUM(cost) AS cost, SUM(CASE WHEN status >= 400 THEN 1 ELSE 0 END) AS errors
+     FROM usage_logs WHERE ts >= ? GROUP BY provider_id ORDER BY calls DESC LIMIT 30`,
+    )
+    .bind(sinceMs)
+    .all();
+  const { results: byKey } = await db
+    .prepare(
+      `SELECT gateway_key_id, COUNT(*) AS calls, SUM(input_tokens + output_tokens) AS tokens, SUM(cost) AS cost
+     FROM usage_logs WHERE ts >= ? GROUP BY gateway_key_id ORDER BY calls DESC LIMIT 30`,
+    )
+    .bind(sinceMs)
+    .all();
+  return { period_start: sinceMs, ...(totals || {}), models: byModel || [], byProvider: byProvider || [], byKey: byKey || [] };
 }
 
 export async function usageRecent(
   db: D1Database,
   limit = 100,
   providerId?: string,
+  sinceMs?: number,
 ): Promise<Record<string, unknown>[]> {
   await ensureDb(db);
-  const stmt = providerId
-    ? db
-        .prepare(
-          `SELECT * FROM usage_logs WHERE provider_id = ? ORDER BY ts DESC LIMIT ?`,
-        )
-        .bind(providerId, Math.min(limit, 1000))
-    : db
-        .prepare(`SELECT * FROM usage_logs ORDER BY ts DESC LIMIT ?`)
-        .bind(Math.min(limit, 1000));
-  const { results } = await stmt.all<Record<string, unknown>>();
+  const conds: string[] = [];
+  const binds: (string | number)[] = [];
+  if (providerId) { conds.push('provider_id = ?'); binds.push(providerId); }
+  if (sinceMs) { conds.push('ts >= ?'); binds.push(sinceMs); }
+  const where = conds.length ? ` WHERE ${conds.join(' AND ')}` : '';
+  binds.push(Math.min(limit, 1000));
+  const { results } = await db.prepare(`SELECT * FROM usage_logs${where} ORDER BY ts DESC LIMIT ?`).bind(...binds).all<Record<string, unknown>>();
   return results || [];
 }

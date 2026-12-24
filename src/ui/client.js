@@ -17,6 +17,9 @@
     editingProviderId: null,
     addingProvider: false,
     presetQuery: '',
+    maskAccounts: false,
+    usageView: 'overview',
+    usageGroupBy: 'provider',
   };
 
   const META = {
@@ -1289,107 +1292,11 @@ export ANTHROPIC_API_KEY="petrel"</pre>
 
   // ---------- Usage ----------
   async function renderUsage() {
-    const u = await api(
-      "/usage?limit=40&period=" + encodeURIComponent(state.usagePeriod),
-    );
-    const s = u.summary;
-    const models = s.models || [];
-    const maxCalls = Math.max(1, ...models.map((m) => Number(m.calls || 0)));
-    const bars = [
-      "var(--c1)",
-      "var(--c2)",
-      "var(--c3)",
-      "var(--c4)",
-      "var(--c5)",
-      "var(--c6)",
-    ];
-    V().innerHTML = `
-      <div class="mb-4 flex items-center justify-between">
-        <div class="seg">${[
-          ["today", "今天"],
-          ["24h", "近 24 小时"],
-          ["7d", "近 7 天"],
-          ["30d", "近 30 天"],
-        ]
-          .map(
-            ([p, l]) =>
-              `<button type="button" class="${state.usagePeriod === p ? "on" : ""}" data-period="${p}">${l}</button>`,
-          )
-          .join("")}</div>
-        <span class="text-[11.5px] text-muted">每完成一次上游调用自动落库 D1</span>
-      </div>
-      <div class="grid grid-cols-4 gap-3 max-lg:grid-cols-2">
-        ${[
-          ["调用次数", s.calls || 0, `${s.errors || 0} 次出错`],
-          [
-            "输入 Token",
-            Number(s.input_tokens || 0).toLocaleString(),
-            "含缓存读取部分",
-          ],
-          [
-            "输出 Token",
-            Number(s.output_tokens || 0).toLocaleString(),
-            `缓存读取 ${Number(s.cache_read_tokens || 0).toLocaleString()}`,
-          ],
-          [
-            "估算成本",
-            "$" + Number(s.cost || 0).toFixed(4),
-            `平均耗时 ${Math.round(s.avg_ms || 0)} ms`,
-          ],
-        ]
-          .map(
-            ([t, v, h]) =>
-              `<div class="mp-card p-4"><div class="text-[12px] text-muted">${t}</div><div class="mt-1.5 text-[24px] font-semibold tracking-tight">${v}</div><div class="mt-1.5 text-[11.5px] text-muted">${h}</div></div>`,
-          )
-          .join("")}
-      </div>
-      <div class="mp-card mt-4 p-5">
-        <h2 class="m-0 mb-3 text-[13.5px] font-semibold">模型调用排行（前 20）</h2>
-        ${
-          models.length
-            ? `<div class="flex flex-col gap-2.5">${models
-                .slice(0, 8)
-                .map(
-                  (m, i) => `
-          <div class="flex items-center gap-3">
-            <span class="mono w-[240px] truncate text-[12px] text-fg2 max-md:w-[130px]" title="${esc(m.model)}">${esc(m.model)}</span>
-            <div class="mp-quota-track flex-1" style="height:9px"><div class="mp-quota-fill" style="width:${Math.max(3, Math.round((Number(m.calls) / maxCalls) * 100))}%;background:${bars[i % 6]}"></div></div>
-            <span class="mono w-[90px] text-right text-[11.5px] text-muted">${m.calls} 次</span>
-          </div>`,
-                )
-                .join("")}</div>`
-            : '<p class="m-0 text-[12.5px] text-muted">该周期内暂无调用记录。</p>'
-        }
-      </div>
-      <div class="mp-card mt-4 overflow-hidden">
-        <div class="px-4 pt-3.5 pb-1 text-[13.5px] font-semibold">最近请求</div>
-        <div class="overflow-x-auto"><table class="mp-table">
-          <thead><tr><th>时间</th><th>请求模型</th><th>路由到供应商</th><th>状态</th><th>Token 入/出</th><th>耗时</th><th>脱敏</th></tr></thead>
-          <tbody>${
-            u.recent
-              .map(
-                (r) => `<tr>
-            <td class="text-muted whitespace-nowrap">${new Date(r.ts).toLocaleTimeString()}</td>
-            <td class="mono">${esc(r.requested_model)}</td>
-            <td class="mono text-muted">${esc(r.provider_id || "—")}</td>
-            <td>${r.status < 400 ? `<span class="mp-badge mp-badge-green"><i class="mp-dot"></i>${r.status}</span>` : `<span class="mp-badge mp-badge-red" title="${esc(r.error_type)}">✕ ${r.status}</span>`}</td>
-            <td class="mono text-muted">${r.input_tokens} / ${r.output_tokens}</td>
-            <td class="mono text-muted">${r.ms} ms</td>
-            <td>${r.redacted ? '<span class="mp-badge mp-badge-accent">已脱敏</span>' : '<span class="text-muted">—</span>'}</td>
-          </tr>`,
-              )
-              .join("") ||
-            '<tr><td colspan="7" class="py-10 text-center text-muted">暂无请求记录</td></tr>'
-          }</tbody>
-        </table></div>
-      </div>`;
-    $$("[data-period]").forEach(
-      (b) =>
-        (b.onclick = () => {
-          state.usagePeriod = b.dataset.period;
-          renderUsage();
-        }),
-    );
+    if (!state.maskAccounts) state.maskAccounts = localStorage.getItem('petrel_mask_accounts') === '1';
+    if (!window.petrelUsageView) {
+      window.petrelUsageView = window.petrelCreateUsageView({ api, toast, esc, openModal, confirmBox, go, state });
+    }
+    return window.petrelUsageView.render();
   }
 
   // ---------- Redact ----------
