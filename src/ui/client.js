@@ -353,18 +353,6 @@ export ANTHROPIC_API_KEY="petrel"</pre>
 
   // ---------- Providers list, in-place Add sheet & modal editor (aligned with magpie app.js) ----------
 
-  function providerTile(name) {
-    if (window.brandTileHtml) {
-      const branded = window.brandTileHtml(name, 32);
-      if (branded) return branded;
-    }
-    const colors = ["var(--c1)", "var(--c2)", "var(--c3)", "var(--c4)", "var(--c5)", "var(--c6)"];
-    let h = 0;
-    for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    const c = colors[h % colors.length];
-    const initials = name.replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || "P";
-    return `<span class="flex h-8 w-8 flex-none items-center justify-center rounded-[9px] text-[11.5px] font-semibold text-white" style="background:${c}">${esc(initials)}</span>`;
-  }
 
   function regionLabelZh(name) {
     const map = {
@@ -407,6 +395,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
       <div class="mb-3.5 flex items-center gap-2.5">
         <input id="prov-search" class="mp-input h-[30px] flex-1 max-w-[360px]" type="search" placeholder="搜索已添加的供应商…" value="${esc(state.provQuery)}" />
         <span class="flex-1"></span>
+        <button class="mp-btn mp-btn-sm mp-btn-ghost" type="button" data-oauth-open="">订阅授权登录</button>
         <button class="mp-btn mp-btn-sm mp-btn-ghost" id="btn-batch-fetch-models">拉取全部模型</button>
         <button class="mp-btn mp-btn-sm mp-btn-primary" data-act="open-add-sheet" style="height:28px">+ 添加供应商</button>
       </div>
@@ -420,11 +409,13 @@ export ANTHROPIC_API_KEY="petrel"</pre>
                 <span class="truncate text-[13px] font-medium text-fg">${esc(p.name)}</span>
                 ${p.options?.presetId ? `<span class="text-[11px] text-muted">${esc(p.options.presetId)}</span>` : ''}
                 ${p.kind === 'plugin' ? '<span class="mp-badge mp-badge-accent">插件</span>' : ''}
+                ${p.oauthKind ? '<span class="mp-badge mp-badge-accent">订阅授权</span>' : ''}
                 ${p.enabled ? '' : '<span class="mp-badge">已停用</span>'}
               </div>
               <div class="mt-0.5 truncate text-[11.5px] text-muted">${esc(hostLabel(p.base_url))} · ${selectedCount} / ${p.models.length} 个模型已选</div>
             </div>
             <div class="flex flex-none items-center gap-2">
+              ${p.oauthKind ? `<button type="button" class="mp-btn mp-btn-sm mp-btn-ghost" data-act="oauth-login" data-oauth-open="${esc(p.oauthKind)}" data-provider="${esc(p.id)}" title="为该订阅授权登录新账号">+ 授权账号</button>` : ''}
               <button type="button" class="mp-btn mp-btn-sm mp-btn-ghost" data-act="fetch-prov-models" data-id="${esc(p.id)}" title="从上游拉取模型">获取模型</button>
               <button type="button" class="mp-btn mp-btn-sm mp-btn-ghost" data-act="test-prov" data-id="${esc(p.id)}">测试</button>
               ${switchHtml(p.enabled, `data-act="toggle-prov" data-id="${esc(p.id)}"`)}
@@ -534,6 +525,9 @@ export ANTHROPIC_API_KEY="petrel"</pre>
         }
         html += '</div>';
       }
+
+      const subHtml = window.petrelOAuth ? window.petrelOAuth.sectionHtml(q) : '';
+      if (subHtml) { html = subHtml + (any ? html : ''); any = true; }
 
       if (!any) {
         html = `<div class="px-2 py-8 text-[12.5px] text-muted">没有找到 “${esc(state.presetQuery.trim())}”。 <button type="button" class="pe-link" id="none-add-custom">作为自定义供应商添加</button> 或 <button type="button" class="pe-link" id="none-find-plugins">在插件中查找</button></div>`;
@@ -2098,6 +2092,12 @@ export ANTHROPIC_API_KEY="petrel"</pre>
   });
 
   const initialHash = location.hash.replace(/^#\/?/, "");
+  if (window.petrelCreateOAuth) {
+    window.petrelOAuth = window.petrelCreateOAuth({
+      api, toast, esc,
+      onDone: () => { state.addingProvider = false; loadView('providers'); },
+    });
+  }
   const startView = META[initialHash] ? initialHash : "overview";
   setNavChrome(startView, true);
   loadView(startView);

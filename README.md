@@ -14,6 +14,16 @@
 | **管理 (Management)** | 内置 Web 控制台 `GET /admin`（采用 **Hono JSX + Tailwind CSS** 构建，样式在构建期内联、零外部 CDN 依赖，视觉与交互对齐 magpie 桌面端：Mac 风格分组侧栏、浅/深/跟随系统主题、药丸分段开关、macOS 拨动开关、浮层弹窗与 toast 通知；覆盖概览、供应商、路由组、网关密钥、用量、脱敏、插件、MCP 工具、每日签到）与完整 REST API（`/api/*`，Bearer `ADMIN_TOKEN` 保护） |
 | **插件 (Plugins)** | 构建期将 `plugins/` 目录与 `plugins/plugins.json` 中的插件静态打包进 Worker bundle，支持供应商插件（`config` / `auth.loader` / `auth.usage` / `auth.refresh` / `provider.models` / `chat.headers`）、网关中间件（`onRequest` / `onAccount` / `onProvider` / `onEvent` / `onResponse`）、异步请求钩子（`*.hooks`）以及路由策略与 `onUsage`、插件 `tool` 工具经 MCP（HTTP/SSE）暴露、`auth.checkin` 每日自动签到 |
 
+## ChatGPT / Claude 订阅 OAuth 登录
+
+支持不使用 API Key、直接用订阅套餐账号登录并加入网关（自动获取 OAuth Token、到期前自动用 refresh_token 续期并落库 D1；多账号重复授权可自动汇入同一供应商形成账号池）：
+
+- **ChatGPT Plus / Pro（Codex）**：支持**设备码登录**（推荐，打开 `auth.openai.com/codex/device` 输入验证码，页面自动轮询完成，无需本地回调端口）或**浏览器授权码登录**（回跳到 `localhost:1455/auth/callback` 后复制完整地址栏 URL 粘贴回来）。网关自动以 Codex Responses 协议连接 `https://chatgpt.com/backend-api/codex/responses`，带上 `chatgpt-account-id`、`originator: codex_cli_rs` 等官方客户端头并适配请求体。
+- **Claude Pro / Max（Claude Code）**：浏览器 PKCE 授权（`code#state` 授权码或完整回调链接粘贴均可，自动校验 `state`）。网关自动携带 Bearer OAuth Token、`anthropic-beta: claude-code-20250219,oauth-2025-04-20` 与 Claude Code 身份 / billing system 块连接 Anthropic Messages。
+- 入口：控制台「供应商」页右上角「订阅授权登录」或「+ 添加供应商 → 订阅授权」区；登录后在「用量」页的 Allowances 中自动显示 ChatGPT 5 小时 / 7 天窗口和 Claude 5 小时 / 7 天窗口额度（支持过期一键重新授权），模型列表可通过「获取模型」实时拉取订阅可用模型。
+
+管理接口：`GET /api/oauth/presets`、`POST /api/oauth/start`、`POST /api/oauth/poll`（设备码轮询）、`POST /api/oauth/complete`（粘贴授权码完成）。
+
 ## 本地开发
 
 1. 安装依赖（使用 bun，仓库带 `bun.lock`）：

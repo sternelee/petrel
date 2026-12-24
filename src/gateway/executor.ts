@@ -32,6 +32,13 @@ import {
   modelWire
 } from "./protocols";
 import { Masker } from "./redact";
+import {
+  adaptClaudeSubscriptionBody,
+  adaptCodexBody,
+  claudeModelHeaders,
+  codexModelHeaders,
+  ensureSubscriptionAuth,
+} from "../models/subscription-oauth";
 import { hashSessionSeed, matchPattern, noteDrainSuccess, recordSeatMetrics, rememberAffinity, resolveCandidates, type Seat } from "./router";
 import {
   getPluginRuntime,
@@ -447,6 +454,8 @@ export async function handleGatewayRequest(
       );
 
       // Build fetch function & request URL/headers
+      let outboundBody: AnyObj = upstreamBody;
+      let forceStreamUpstream = false;
       let fetchFn: typeof fetch = fetch;
       let url: string;
       let headers: Record<string, string>;
@@ -493,6 +502,19 @@ export async function handleGatewayRequest(
           }
           for (const [k, v] of Object.entries(seat.provider.headers || {}))
             headers[k.toLowerCase()] = v;
+          const oauthKind = seat.provider.options?.oauth;
+          if ((oauthKind === 'codex' || oauthKind === 'claude') && seat.key) {
+            const auth = await ensureSubscriptionAuth(db, seat.key);
+            if (oauthKind === 'codex') {
+              url = seat.provider.base_url.replace(/\/+$/, '') + upstreamPath('responses', apiModel, true);
+              headers = { ...codexModelHeaders(auth.access, auth.accountId), accept: 'text/event-stream' };
+              outboundBody = adaptCodexBody(upstreamBody, apiModel);
+              forceStreamUpstream = true;
+            } else {
+              headers = claudeModelHeaders(auth.access, hashSessionSeed(sessionSeed || requestedModel));
+              outboundBody = adaptClaudeSubscriptionBody(upstreamBody);
+            }
+          }
         }
       } catch (e) {
         lastError = {
@@ -508,7 +530,7 @@ export async function handleGatewayRequest(
         upstreamRes = await fetchFn(url, {
           method: "POST",
           headers,
-          body: JSON.stringify(upstreamBody),
+          body: JSON.stringify(outboundBody),
         });
       } catch (e) {
         lastError = {
@@ -613,6 +635,35 @@ export async function handleGatewayRequest(
 
       const keyRow = seat.key;
       const accountLabel = seat.label;
+
+      if (!stream && forceStreamUpstream) {
+        const rawText = await upstreamRes.text();
+        const parser = new UpstreamStreamParser(targetProtocol, apiModel);
+        const events: ReturnType<typeof parser.feed> = [];
+        for (const line of rawText.split('\n')) {
+          const t = line.trim();
+          if (!t.startsWith('data:')) continue;
+          const payload = t.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try { events.push(...parser.feed(JSON.parse(payload))) } catch {}
+        }
+        const irResp = aggregateEvents(events, apiModel);
+        restoreIRResponse(irResp, masker);
+        const clientJson = buildClientResponse({ ...irResp, model: requestedModel }, P);
+        let finalBody: AnyObj = clientJson;
+        for (const mw of rt.middleware) {
+          if (!mw.hooks.onResponse) continue;
+          const ctx = makeMiddlewareCtx(mw.options, { protocol: P, model: requestedModel, stream: false, path: opts.path, agent: caller.agent, caller, status: 200 });
+          finalBody = await runMwHook<AnyObj>(mw.hooks.onResponse, [finalBody, ctx], 5000, finalBody);
+        }
+        const usage = irResp.usage || { input: 0, output: 0 };
+        const ms = Date.now() - attemptStart;
+        const urow = makeUsageRow(opts, gwAuth, `${seat.provider.id}/${apiModel}`, requestedModel, seat.provider.id, keyRow?.id || '', accountLabel, usage, computeCost(seat.model, usage), ms, ms, 200, '', masker.wanted, false);
+        runInBackground(opts, db, urow, rt);
+        noteGroupSuccess(seat, ms);
+        notifyAsyncResponse(activeAsync, P, finalBody, 200);
+        return jsonResponse(finalBody, 200);
+      }
 
       if (!stream) {
         const rawText = await upstreamRes.text();

@@ -200,7 +200,13 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
           return `<button type="button" class="mp-btn mp-btn-sm" data-u-act="${esc(k)}" title="${esc(a.confirm || '')}">${esc(a.label)}</button>`
         }).join('')}</div>`
       }
-      const subLabel = c.kind === 'plugin' ? (c.accountLabel || c.provider) : `${c.keyCount || 0} 个 API 密钥 · ${period === 'today' ? '今日' : period === '7d' ? '近 7 天' : '近 30 天'}用量`
+      if (c.oauthKind) {
+        body += `<div class="mt-2.5 flex items-center justify-between gap-2" style="border-top:.5px solid var(--line-2);padding-top:9px">
+          <span class="text-[11px] text-muted">${c.signIn ? '凭证失效，需重新授权' : 'OAuth 订阅 · 自动续期令牌'}</span>
+          <button type="button" class="mp-btn mp-btn-sm ${c.signIn ? 'mp-btn-primary' : ''}" data-oauth-relogin="${esc(c.oauthKind)}" data-provider="${esc(c.provider)}">${c.signIn ? '重新授权登录' : '管理 / 新账号授权'}</button>
+        </div>`
+      }
+      const subLabel = c.kind === 'plugin' ? (c.accountLabel || c.provider) : (c.oauthKind ? `OAuth 订阅授权账号` : `${c.keyCount || 0} 个 API 密钥 · ${period === 'today' ? '今日' : period === '7d' ? '近 7 天' : '近 30 天'}用量`)
       return `<div class="mp-card flex flex-col p-4">
         <div class="mb-2.5 flex items-start justify-between gap-2">
           <div class="min-w-0">

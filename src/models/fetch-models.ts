@@ -1,3 +1,4 @@
+import { fetchSubscriptionModels } from './subscription-oauth'
 import { listKeys, listProviders, upsertProvider } from '../db/store'
 import type { ProviderRow } from '../types'
 import { enrichModels, parseModelsResponse } from './catalog'
@@ -14,6 +15,12 @@ export async function fetchModelsForProvider(db: D1Database, p: ProviderRow, opt
   }
   const keys = await listKeys(db, p.id)
   const chosen = opts.keyId ? keys.find((k) => k.id === opts.keyId) : keys.find((k) => k.enabled) || keys[0]
+  if (p.options?.oauth === 'codex' || p.options?.oauth === 'claude') {
+    if (!chosen) throw new Error('尚未添加订阅账号，请先完成授权登录')
+    const live = await fetchSubscriptionModels(db, p, chosen)
+    const prevOff = new Set((p.models || []).filter((m) => (m as any).disabled).map((m) => m.id))
+    return live.map((m) => (prevOff.has(m.id) ? { ...m, disabled: true } as any : m))
+  }
   let apiKey = opts.apiKey
   if (!apiKey && chosen) {
     apiKey = chosen.secret

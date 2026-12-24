@@ -22,6 +22,22 @@ import {
   putSetting,
 } from "../db/store";
 import { PROVIDER_PRESETS } from "../providers-presets";
+import { BRAND_ICONS } from "../ui/brand-icons";
+import {
+  OAUTH_PROVIDER_INFO,
+  buildClaudeAuthUrl,
+  buildCodexAuthUrl,
+  exchangeClaudeCode,
+  exchangeCodexCode,
+  fetchSubscriptionQuota,
+  isSubscriptionProvider,
+  makePkce,
+  parsePastedCode,
+  parseStoredSecret,
+  pollCodexDeviceOnce,
+  saveOAuthAccountToDb,
+  startCodexDeviceAuth,
+} from "../models/subscription-oauth";
 import {
   getPluginControl,
   getPluginRuntime,
@@ -123,10 +139,122 @@ adminApp.get("/providers", async (c) => {
   return c.json(
     all.map((p) => ({
       ...p,
+      icon: p.options?.oauth === "codex" ? brandSvgUrl("OpenAI") : p.options?.oauth === "claude" ? brandSvgUrl("Claude") : (p as AnyObj).icon,
+      oauthKind: p.options?.oauth || undefined,
       models: enrichModels(p.models),
       keysCount: keys.filter((k) => k.provider_id === p.id).length,
     })),
   );
+});
+
+const brandSvgUrl = (key: "OpenAI" | "Claude") => {
+  const svg = BRAND_ICONS[key]?.svg;
+  return svg ? `data:image/svg+xml;utf8,${encodeURIComponent(svg)}` : undefined;
+};
+
+// ---- Subscription OAuth (ChatGPT Codex & Claude Pro/Max) ----
+const oauthFlowKey = (id: string) => `oauth_flow:${id}`;
+const validOAuthKind = (k: unknown): k is "codex" | "claude" => k === "codex" || k === "claude";
+const cleanProviderId = (s: unknown, fallback: string) => {
+  const v = String(s || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "-").replace(/^-+|-+$/g, "");
+  return v || fallback;
+};
+
+adminApp.get("/oauth/presets", async (c) => {
+  const rows = (await listProviders(c.env.DB)).filter(isSubscriptionProvider);
+  return c.json({ presets: OAUTH_PROVIDER_INFO, providers: rows.map((p) => ({ id: p.id, name: p.name, oauthKind: p.options?.oauth })) });
+});
+
+adminApp.post("/oauth/start", async (c) => {
+  const body = await c.req.json().catch(() => ({})) as AnyObj;
+  const kind = validOAuthKind(body.kind) ? body.kind : null;
+  if (!kind) return c.json({ error: "无效的订阅类型" }, 400);
+  const method = body.method === "device" ? "device" : "browser";
+  if (kind === "claude" && method === "device") return c.json({ error: "Claude 订阅请使用浏览器授权登录" }, 400);
+  const providerId = cleanProviderId(body.providerId, kind === "codex" ? "chatgpt" : "claude");
+  const pkce = await makePkce();
+  const loginId = crypto.randomUUID();
+  const flow: AnyObj = {
+    kind, method, providerId, verifier: pkce.verifier, state: pkce.state,
+    redirectUri: kind === "codex" ? (method === "device" ? "https://auth.openai.com/deviceauth/callback" : "http://localhost:1455/auth/callback") : "https://platform.claude.com/oauth/code/callback",
+    createdAt: Date.now(), expiresAt: Date.now() + 15 * 60 * 1000,
+  };
+  if (method === "device") {
+    try {
+      const d = await startCodexDeviceAuth();
+      flow.deviceAuthId = d.deviceAuthId;
+      flow.userCode = d.userCode;
+      flow.intervalSec = d.intervalSec;
+    } catch (e) {
+      return c.json({ error: e instanceof Error ? e.message : String(e) }, 502);
+    }
+    await putSetting(c.env.DB, oauthFlowKey(loginId), flow);
+    return c.json({
+      loginId, method: "device", providerId, url: "https://auth.openai.com/codex/device", userCode: flow.userCode,
+      intervalSec: Math.max(3, flow.intervalSec || 5), expiresInSec: 900,
+      instructions: "点击按钮打开 ChatGPT 官方设备授权页，登录后输入下方验证码并确认授权。本窗口会自动检测完成。",
+    });
+  }
+  await putSetting(c.env.DB, oauthFlowKey(loginId), flow);
+  const url = kind === "codex" ? buildCodexAuthUrl(pkce.challenge, pkce.state) : buildClaudeAuthUrl(pkce.challenge, pkce.state);
+  return c.json({
+    loginId, method: "browser", providerId, url, expiresInSec: 900,
+    instructions: kind === "codex"
+      ? "登录完成后浏览器会跳转到 http://localhost:1455/...（本机无本地服务时页面打不开属正常），请直接复制浏览器地址栏里的完整 URL 粘贴到下方。"
+      : "登录完成后页面会显示一串授权码（通常为 code#state 格式），复制粘贴到下方即可，也可以粘贴完整回调地址。",
+  });
+});
+
+async function loadValidFlow(db: D1Database, loginId: string) {
+  const id = String(loginId || "").trim();
+  if (!id) throw new Error("缺少 loginId");
+  const flow = await getSetting<AnyObj>(db, oauthFlowKey(id), {} as AnyObj);
+  if (!flow || !flow.expiresAt) throw new Error("登录会话不存在或已结束，请重新发起登录");
+  if (Date.now() > Number(flow.expiresAt)) {
+    await db.prepare("DELETE FROM settings WHERE key=?").bind(oauthFlowKey(id)).run();
+    throw new Error("登录会话已过期（15 分钟），请重新发起登录");
+  }
+  return flow;
+}
+
+const finishOAuthFlow = async (db: D1Database, loginId: string, flow: AnyObj, tokens: any) => {
+  const saved = await saveOAuthAccountToDb(db, flow.providerId, flow.kind, tokens);
+  await db.prepare("DELETE FROM settings WHERE key=?").bind(oauthFlowKey(loginId)).run();
+  return saved;
+};
+
+adminApp.post("/oauth/complete", async (c) => {
+  const body = await c.req.json().catch(() => ({})) as AnyObj;
+  let flow: AnyObj;
+  try { flow = await loadValidFlow(c.env.DB, body.loginId) }
+  catch (e) { return c.json({ error: e instanceof Error ? e.message : String(e) }, 400) }
+  try {
+    const { code, state } = parsePastedCode(String(body.input || ""), flow.state);
+    const tokens = flow.kind === "codex"
+      ? await exchangeCodexCode(code, flow.verifier, flow.redirectUri)
+      : await exchangeClaudeCode(code, state, flow.verifier);
+    const saved = await finishOAuthFlow(c.env.DB, body.loginId, flow, tokens);
+    return c.json({ ok: true, status: "done", ...saved });
+  } catch (e) {
+    return c.json({ ok: false, error: e instanceof Error ? e.message : String(e) }, 400);
+  }
+});
+
+adminApp.post("/oauth/poll", async (c) => {
+  const body = await c.req.json().catch(() => ({})) as AnyObj;
+  let flow: AnyObj;
+  try { flow = await loadValidFlow(c.env.DB, body.loginId) }
+  catch (e) { return c.json({ status: "failed", error: e instanceof Error ? e.message : String(e) }) }
+  if (flow.method !== "device" || !flow.deviceAuthId) return c.json({ status: "failed", error: "该会话不是设备码登录" });
+  try {
+    const r = await pollCodexDeviceOnce(flow.deviceAuthId, flow.userCode);
+    if (r.status === "pending") return c.json({ status: "pending" });
+    if (r.status === "error" || !r.auth) return c.json({ status: "failed", error: r.error || "授权失败" });
+    const saved = await finishOAuthFlow(c.env.DB, body.loginId, flow, r.auth);
+    return c.json({ status: "done", ok: true, ...saved });
+  } catch (e) {
+    return c.json({ status: "failed", error: e instanceof Error ? e.message : String(e) });
+  }
 });
 
 adminApp.post("/providers", async (c) => {
@@ -614,6 +742,22 @@ adminApp.get("/allowances", async (c) => {
     const isPluginProvider = p.kind === "plugin" || p.plugin_id;
     if (isPluginProvider) return [] as AnyObj[];
     const keys = allKeys.filter((k) => k.provider_id === p.id);
+    const oauthKind = p.options?.oauth === "codex" || p.options?.oauth === "claude" ? p.options.oauth : undefined;
+    if (oauthKind) {
+      const oKeys = keys.filter((k) => k.auth_type === "oauth" || parseStoredSecret(k.secret).type === "oauth");
+      const list = oKeys.slice(0, 4);
+      const out = await Promise.all(list.map(async (k) => {
+        const q = await fetchSubscriptionQuota(c.env.DB, k, oauthKind);
+        const accLabel = k.label || p.name;
+        return {
+          kind: "provider-plan", provider: p.id, providerName: p.name, keyId: k.id,
+          accountLabel: accLabel, user: (q as AnyObj).user || accLabel, plan: q.plan,
+          windows: q.windows || [], error: q.error || undefined, signIn: q.signIn || undefined,
+          stats: statByProv.get(p.id) || null, off: !p.enabled, oauthKind, iconUrl: oauthKind === "codex" ? brandSvgUrl("OpenAI") : brandSvgUrl("Claude"),
+        } as AnyObj;
+      }));
+      return out;
+    }
     const plainKey = (raw: string) => {
       if (raw.startsWith("{")) { try { return String(JSON.parse(raw).key || raw) } catch { return raw } }
       return raw;
