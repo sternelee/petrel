@@ -205,6 +205,16 @@ export function petrelPluginsPlugin(): Plugin {
       if (id === VIRTUAL_ID) return RESOLVED_VIRTUAL_ID
       return null
     },
+    // Cloudflare Workers disallow crypto.randomUUID()/randomness in global scope (error 10021).
+    // Some npm plugins create a per-process salt at module top-level (e.g. Factory's tool-names.mjs
+    // `const SALT = crypto.randomUUID()`). Defer generation to first use inside a request handler.
+    transform(code, id) {
+      if (!id.includes('node_modules') || !id.endsWith('.mjs')) return null
+      if (!/\bconst\s+\w+\s*=\s*crypto\.randomUUID\(\)/.test(code)) return null
+      const next = code.replace(/\bconst\s+(\w+)\s*=\s*crypto\.randomUUID\(\)/g, (_m, v) =>
+        `let ${v}__lazy; const ${v} = { [Symbol.toPrimitive]() { if (!${v}__lazy) ${v}__lazy = crypto.randomUUID(); return ${v}__lazy } }`)
+      return next !== code ? { code: next, map: null } : null
+    },
     load(id) {
       if (id !== RESOLVED_VIRTUAL_ID) return null
       const sources = discoverPluginSources(root)
