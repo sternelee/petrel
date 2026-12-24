@@ -148,7 +148,7 @@ window.createProviderEditor = function createProviderEditor(ctx) {
           <div class="mb-4 flex items-center justify-between gap-3">
             <div class="flex min-w-0 items-center gap-2.5">
               <button type="button" class="mp-btn mp-btn-ghost mp-btn-sm px-1" id="pe-back" style="color:var(--muted)">‹ 供应商</button>
-              ${providerTile(p.name)}
+              ${providerTile(p.name, p.icon || p.options?.icon)}
               <h2 class="m-0 truncate text-[15px] font-semibold text-fg">${esc(p.name)}</h2>
             </div>
             <div class="flex flex-none items-center gap-3">

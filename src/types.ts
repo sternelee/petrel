@@ -29,6 +29,7 @@ export interface ProviderRow {
   base_url: string;
   npm: string;
   plugin_id: string | null;
+  icon?: string;
   models: ModelInfo[];
   headers: Record<string, string>;
   options: Record<string, unknown>;

@@ -73,15 +73,17 @@ export async function effectiveProviders(db: D1Database, rt: PluginRuntime): Pro
     if (existingIdx === -1) {
       all.push({
         id: pid, name: cfgProv.name || pid, kind: 'plugin', base_url: cfgProv.api || '',
-        npm: cfgProv.npm || '@ai-sdk/openai-compatible', plugin_id: pid, models,
+        npm: cfgProv.npm || '@ai-sdk/openai-compatible', plugin_id: pid, models, icon: rt.providerIcons?.[pid] || cfgProv.icon || undefined,
         headers: {}, options: {}, enabled: true, created_at: 0,
       })
     } else {
       // DB rows carry the user's saved model selection (disabled flags, custom settings); never overwrite with plugin defaults once present.
-      if (!(all[existingIdx].models || []).length && models.length) {
-        all[existingIdx] = { ...all[existingIdx], models }
+      all[existingIdx] = {
+        ...all[existingIdx],
+        plugin_id: all[existingIdx].plugin_id || pid,
+        icon: all[existingIdx].icon || rt.providerIcons?.[pid] || undefined,
+        models: (!(all[existingIdx].models || []).length && models.length) ? models : all[existingIdx].models,
       }
-      if (!all[existingIdx].plugin_id) all[existingIdx].plugin_id = pid
     }
     void authHook
   }

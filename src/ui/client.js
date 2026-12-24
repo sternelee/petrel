@@ -135,8 +135,9 @@
         ok.disabled = true;
         ok.textContent = "处理中…";
         try {
+          const myMask = document.getElementById('mp-modal-mask');
           const keep = await opts.onOk?.($("#mp-modal-body"), closeModal);
-          if (keep !== false && !opts.stayOpen) closeModal();
+          if (keep !== false && !opts.stayOpen && document.getElementById('mp-modal-mask') === myMask) closeModal();
         } catch (e) {
           const body = $("#mp-modal-body");
           if (body)
@@ -333,7 +334,10 @@ export ANTHROPIC_API_KEY="petrel"</pre>
   }
 
   // ---------- Providers ----------
-  function providerTile(name) {
+  function providerTile(name, iconUrl) {
+    if (iconUrl && (String(iconUrl).startsWith('https://') || String(iconUrl).startsWith('data:image/'))) {
+      return `<span class="brand-tile" style="width:32px;height:32px;padding:5px"><img src="${esc(iconUrl)}" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:100%;height:100%;object-fit:contain;border-radius:5px"/></span>`;
+    }
     if (window.brandTileHtml) {
       const branded = window.brandTileHtml(name, 32);
       if (branded) return branded;
@@ -345,6 +349,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
     const initials = name.replace(/[^a-zA-Z0-9\u4e00-\u9fa5]/g, '').slice(0, 2).toUpperCase() || "P";
     return `<span class="flex h-8 w-8 flex-none items-center justify-center rounded-[9px] text-[11.5px] font-semibold text-white" style="background:${c}">${esc(initials)}</span>`;
   }
+
 
   // ---------- Providers list, in-place Add sheet & modal editor (aligned with magpie app.js) ----------
 
@@ -409,7 +414,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
         ${filtered.length ? filtered.map((p) => {
           const selectedCount = p.models.filter((m) => !m.disabled).length;
           return `<div class="flex cursor-pointer items-center gap-3 px-3.5 py-2.5 transition-colors hover:bg-pill" data-row-prov="${esc(p.id)}" data-card-id="${esc(p.id)}" style="border-bottom:.5px solid var(--line-2)">
-            ${providerTile(p.name)}
+            ${providerTile(p.name, p.icon || p.options?.icon)}
             <div class="min-w-0 flex-1">
               <div class="flex items-center gap-2">
                 <span class="truncate text-[13px] font-medium text-fg">${esc(p.name)}</span>
@@ -1286,6 +1291,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
           body: `<div class="rounded-[9px] bg-pill p-3"><div class="mono flex items-center justify-between gap-2 text-[12.5px] text-fg"><span class="break-all">${esc(r.key)}</span><button class="mp-btn mp-btn-sm" data-copy="${esc(r.key)}">复制</button></div></div>
             <div class="mt-3 rounded-[9px] px-3 py-2.5 text-[12px]" style="background:var(--amber-soft);color:var(--amber)">配置客户端时将 Base URL 指向本网关，API Key 填上面的值。</div>`,
         });
+        return false;
       },
     });
   }
@@ -1506,7 +1512,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
         <div class="mp-card p-4">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2"><span class="font-semibold text-fg">${esc(s.displayName || s.name)}</span><span class="mono text-[11px] text-muted">v${esc(s.version)}</span>
+              <div class="flex flex-wrap items-center gap-2">${s.icon && (String(s.icon).startsWith("https://") || String(s.icon).startsWith("data:image/")) ? `<img src="${esc(s.icon)}" alt="" style="width:18px;height:18px;border-radius:4px;object-fit:contain" referrerpolicy="no-referrer"/>` : ""}<span class="font-semibold text-fg">${esc(s.displayName || s.name)}</span><span class="mono text-[11px] text-muted">v${esc(s.version)}</span>
                 ${s.providers.length ? '<span class="mp-badge mp-badge-accent">供应商</span>' : ""}${s.middleware ? '<span class="mp-badge">中间件</span>' : ""}${s.strategies.length ? '<span class="mp-badge">路由策略</span>' : ""}${s.hooks ? '<span class="mp-badge">请求钩子</span>' : ""}
               </div>
               ${s.providers.length ? `<div class="mt-1.5 text-[12px] text-muted">提供供应商：<code>${s.providers.map(esc).join(", ")}</code></div>` : ""}

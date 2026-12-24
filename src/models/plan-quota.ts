@@ -20,7 +20,7 @@ export interface PlanQuotaResult {
   windows: PlanWindow[]
   error?: string
   signIn?: string
-  source: 'zhipu' | 'zhipu-team' | 'kimi-code' | 'commandcode'
+  source: 'zhipu' | 'zhipu-team' | 'kimi-code' | 'commandcode' | 'openrouter' | 'minimax'
 }
 
 type AnyObj = Record<string, any>
@@ -39,6 +39,12 @@ export function planQuotaSourceFor(baseUrl: string, presetId?: string): { kind: 
     let u = baseUrl.replace(/\/+$/, '')
     if (u.endsWith('/coding')) u += '/v1'
     return { kind: 'kimi-code', url: `${u}/usages`, bearer: true }
+  }
+  if (h === 'openrouter.ai') {
+    return { kind: 'openrouter', url: 'https://openrouter.ai/api/v1/credits', bearer: true }
+  }
+  if (h === 'api.minimaxi.com' || h === 'api.minimax.io') {
+    return { kind: 'minimax', url: `https://${h}/v1/token_plan/remains`, bearer: true }
   }
   if (h === 'api.commandcode.ai') {
     return { kind: 'commandcode', url: 'https://api.commandcode.ai/alpha/billing/credits', bearer: true }
@@ -289,6 +295,84 @@ export function parseCommandCodePlan(c: AnyObj, periodEndIso?: string, renew?: s
   return { plan, windows: wins }
 }
 
+
+// ---- OpenRouter credits & key limit ----
+export function parseOpenRouterCredits(c: AnyObj, keyInfo?: AnyObj | null): { windows: PlanWindow[] } {
+  const total = num(c?.data?.total_credits)
+  if (total === undefined) throw new Error('no credits in the reply')
+  const used = num(c.data.total_usage) ?? 0
+  const left = Math.max(0, total - used)
+  const wins: PlanWindow[] = []
+  if (keyInfo && keyInfo.limit !== null && keyInfo.limit !== undefined) {
+    const lim = num(keyInfo.limit)
+    const limLeft = num(keyInfo.limit_remaining)
+    const kUsed = num(keyInfo.usage)
+    if (lim !== undefined && lim > 0) {
+      const lRem = limLeft !== undefined ? limLeft : Math.max(0, lim - (kUsed || 0))
+      const usedPct = limLeft !== undefined ? clampPct((1 - limLeft / lim) * 100) : clampPct(((kUsed || 0) / lim) * 100)
+      wins.push({ name: 'Key limit', used: usedPct, display: `$${Number(lRem.toFixed(2))} left of $${Number(lim.toFixed(2))}`, span: 30 * 86400 })
+    }
+  }
+  wins.push({ name: 'Credits 余额', balance: Number(left.toFixed(2)), unit: 'USD', balanceText: '$' + left.toFixed(2) })
+  if (total > 0) wins.push({ name: 'Credits 已用', used: clampPct((used / total) * 100), aside: true, display: `$${used.toFixed(2)} / $${total.toFixed(2)}（购买额度）` })
+  return { windows: wins }
+}
+
+// ---- MiniMax Token Plan (magpie readMiniMaxPlan) ----
+function miniMaxCount(count: number | undefined, total: number | undefined, left: number | undefined): { used: number; total: number } | null {
+  if (count === undefined || total === undefined || left === undefined || total <= 0 || count < 0 || count > total) return null
+  const asUsed = Math.abs(((total - count) / total) * 100 - left)
+  const asLeft = Math.abs((count / total) * 100 - left)
+  if (Math.min(asUsed, asLeft) > 1) return null
+  return asUsed < asLeft ? { used: count, total } : { used: total - count, total }
+}
+
+export function parseMiniMaxPlan(b: AnyObj): { windows: PlanWindow[] } {
+  if (!b.base_resp) throw new Error('no plan in the reply')
+  if (Number(b.base_resp.status_code) !== 0) throw new Error(String(b.base_resp.status_msg || `MiniMax said ${b.base_resp.status_code}`))
+  const toMs = (n: number) => (n < 1e12 ? n * 1000 : n)
+  const out: PlanWindow[] = []
+  for (const k of b.model_remains || []) {
+    const mName = String(k.model_name || '').trim()
+    if (!mName || (Number(k.current_interval_status) === 3 && Number(k.current_weekly_status) === 3 && !k.current_interval_total_count && !k.current_weekly_total_count)) continue
+    const general = mName.toLowerCase() === 'general'
+    const intervals: [number | undefined, number, number, number, boolean, number | undefined, number | undefined][] = [
+      [num(k.current_interval_remaining_percent), Number(k.current_interval_status), Number(k.start_time), Number(k.end_time), false, num(k.current_interval_usage_count), num(k.current_interval_total_count)],
+      [num(k.current_weekly_remaining_percent), Number(k.current_weekly_status), Number(k.weekly_start_time), Number(k.weekly_end_time), true, num(k.current_weekly_usage_count), num(k.current_weekly_total_count)],
+    ]
+    for (const [left, status, start, end, week, count, total] of intervals) {
+      if (status === 3 || (left === undefined && status !== 2)) continue
+      let used = 100
+      if (status !== 2 && left !== undefined) used = clampPct(100 - left)
+      let span = 0
+      if (start > 0 && end > start) span = (toMs(end) - toMs(start)) / 1000
+      else if (week) span = 7 * 86400
+      let name = 'Allowance'
+      if (week) name = '7 days'
+      else if (span > 86400 && span % 86400 === 0) name = `${span / 86400} days`
+      else if (span >= 3600 && span % 3600 === 0) name = `${span / 3600} hours`
+      else if (span > 0) name = `${Math.round(span / 60)} minutes`
+      const w: PlanWindow = { name, span, used }
+      if (end > 0) w.resetsAt = new Date(toMs(end)).toISOString()
+      const cnt = miniMaxCount(count, total, left)
+      if (cnt) {
+        w.amount = status === 2 ? cnt.total : cnt.used
+        w.limit = cnt.total
+        w.display = `${w.amount} / ${w.limit}`
+        if (mName.toLowerCase() === 'video') w.unit = 'videos'
+      }
+      if (!general) {
+        w.name = mName[0].toUpperCase() + mName.slice(1) + ' · ' + w.name
+        w.aside = true
+      }
+      out.push(w)
+    }
+  }
+  // General windows first
+  out.sort((a, b) => Number(Boolean(a.aside)) - Number(Boolean(b.aside)))
+  return { windows: out }
+}
+
 // ---- Fetcher for API-key providers ----
 
 async function getJson(url: string, headers: Record<string, string>, timeoutMs = 12000): Promise<{ status: number; body: AnyObj }> {
@@ -357,6 +441,41 @@ export async function fetchProviderPlanQuota(baseUrl: string, presetId: string |
       return { source: 'kimi-code', plan: 'Kimi Code', windows: p.windows }
     } catch (e) {
       return { source: 'kimi-code', error: e instanceof Error ? e.message : String(e), windows: [] }
+    }
+  }
+
+  if (src.kind === 'openrouter') {
+    const r = await getJson(src.url, { Authorization: `Bearer ${key}` }, 10000)
+    if (r.status >= 300) {
+      return { source: 'openrouter', plan: 'OpenRouter', error: `HTTP ${r.status}：${String(r.body?.error?.message || r.body?.message || '').slice(0, 160)}`, signIn: r.status === 401 ? 'expired' : undefined, windows: [] }
+    }
+    let keyInfo: AnyObj | null = null
+    try {
+      const kr = await getJson('https://openrouter.ai/api/v1/key', { Authorization: `Bearer ${key}` }, 8000)
+      if (kr.status < 300) keyInfo = kr.body?.data || null
+    } catch {}
+    try {
+      const p = parseOpenRouterCredits(r.body, keyInfo)
+      return { source: 'openrouter', plan: 'OpenRouter', windows: p.windows }
+    } catch (e) {
+      return { source: 'openrouter', plan: 'OpenRouter', error: e instanceof Error ? e.message : String(e), windows: [] }
+    }
+  }
+
+  if (src.kind === 'minimax') {
+    const h = hostOfUrl(src.url)
+    if ((h === 'api.minimaxi.com' || h === 'api.minimax.cn') && key.startsWith('sk-api-')) {
+      return { source: 'minimax', error: 'no plan in the reply', windows: [] } // pay-as-you-go wallet key, not Coding Plan
+    }
+    const r = await getJson(src.url, { Authorization: `Bearer ${key}` }, 12000)
+    if (r.status >= 300) {
+      return { source: 'minimax', plan: 'MiniMax Token Plan', error: `HTTP ${r.status}：${String(r.body?.base_resp?.status_msg || r.body?.error?.message || '').slice(0, 160)}`, signIn: r.status === 401 ? 'expired' : undefined, windows: [] }
+    }
+    try {
+      const p = parseMiniMaxPlan(r.body)
+      return { source: 'minimax', plan: 'MiniMax Token Plan', windows: p.windows }
+    } catch (e) {
+      return { source: 'minimax', error: e instanceof Error ? e.message : String(e), windows: [] }
     }
   }
 

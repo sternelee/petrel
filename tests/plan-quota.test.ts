@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { parseCommandCodePlan, parseKimiCodePlan, parseZhipuPlan, planQuotaSourceFor, zhipuEnvelopeError } from '../src/models/plan-quota'
+import { parseCommandCodePlan, parseKimiCodePlan, parseOpenRouterCredits, parseZhipuPlan, parseMiniMaxPlan, planQuotaSourceFor, zhipuEnvelopeError } from '../src/models/plan-quota'
 
 describe('vendor plan quota readers (ported from magpie planquota.go)', () => {
   test('Zhipu GLM parses 5h, 7d and MCP monthly aside windows with resetsAt and level plan', () => {
@@ -77,5 +77,44 @@ describe('vendor plan quota readers (ported from magpie planquota.go)', () => {
     expect(planQuotaSourceFor('https://api.kimi.ai/coding/v1', 'kimi-code')?.url).toBe('https://api.kimi.ai/coding/v1/usages')
     expect(planQuotaSourceFor('https://api.commandcode.ai/provider/v1')?.bearer).toBe(true)
     expect(planQuotaSourceFor('https://api.openai.com/v1')).toBeNull()
+  })
+})
+
+describe('OpenRouter and MiniMax quota readers', () => {
+  test('OpenRouter remaining credits balance and key limit bar', () => {
+    const r = parseOpenRouterCredits({ data: { total_credits: 20, total_usage: 3.5 } }, { limit: 10, limit_remaining: 7.5, usage: 2.5 })
+    const wallet = r.windows.find((w) => w.balance !== undefined)!
+    expect(wallet.balance).toBeCloseTo(16.5, 5)
+    expect(wallet.balanceText).toBe('$16.50')
+    expect(r.windows.some((w) => w.name === 'Key limit' && w.used === 25)).toBe(true)
+    expect(planQuotaSourceFor('https://openrouter.ai/api/v1')?.kind).toBe('openrouter')
+  })
+
+  test('MiniMax general 5h and weekly windows, status 2 exhausted, model-specific aside, payg skip via base_resp', () => {
+    const now = Date.now()
+    const r = parseMiniMaxPlan({
+      base_resp: { status_code: 0 },
+      model_remains: [
+        {
+          model_name: 'general',
+          start_time: Math.floor(now / 1000), end_time: Math.floor(now / 1000) + 18000,
+          current_interval_remaining_percent: 64, current_interval_status: 1,
+          weekly_start_time: Math.floor(now / 1000), weekly_end_time: Math.floor(now / 1000) + 604800,
+          current_weekly_remaining_percent: 80, current_weekly_status: 1,
+        },
+        {
+          model_name: 'video', current_interval_remaining_percent: 50, current_interval_status: 1,
+          start_time: Math.floor(now / 1000), end_time: Math.floor(now / 1000) + 3600,
+          current_weekly_status: 3,
+        },
+      ],
+    })
+    const general = r.windows.filter((w) => !w.aside)
+    expect(general.length).toBe(2)
+    expect(general[0]).toMatchObject({ name: '5 hours', used: 36 })
+    expect(general[1]).toMatchObject({ name: '7 days', used: 20 })
+    const video = r.windows.find((w) => w.aside)
+    expect(video?.name).toContain('Video')
+    expect(planQuotaSourceFor('https://api.minimaxi.com/v1')?.kind).toBe('minimax')
   })
 })

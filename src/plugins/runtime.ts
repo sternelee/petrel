@@ -55,6 +55,7 @@ export interface AuthHook {
 }
 
 export interface PluginRuntime {
+  providerIcons: Record<string, string>;
   providers: Record<string, AnyObj>; // from config hook: cfg.provider
   authHooks: Map<string, AuthHook>;
   modelsHooks: Map<string, AnyFn>;
@@ -67,6 +68,7 @@ export interface PluginRuntime {
   sourcesStatus: {
     spec: string;
     displayName?: string;
+    icon?: string;
     name: string;
     shortName: string;
     version: string;
@@ -231,6 +233,7 @@ async function buildRuntime(
   ctrl: PluginControlMap,
 ): Promise<PluginRuntime> {
   const rt: PluginRuntime = {
+    providerIcons: {},
     providers: {},
     authHooks: new Map(),
     modelsHooks: new Map(),
@@ -251,7 +254,8 @@ async function buildRuntime(
     const st: PluginRuntime["sourcesStatus"][number] = {
       spec: s.spec,
       name: s.name,
-      displayName: String((s.pkg.petrel as any)?.name || s.name || s.name),
+      displayName: String((s.pkg.petrel as any)?.name || s.name),
+      icon: typeof (s.pkg.petrel as any)?.icon === 'string' ? String((s.pkg.petrel as any).icon) : undefined,
       shortName: s.shortName,
       version: s.pkg.version,
       off: !enabled,
@@ -450,6 +454,15 @@ async function buildRuntime(
         });
         st.hooks = true;
       }
+    }
+  }
+  for (const src of pluginSources) {
+    const st = rt.sourcesStatus.find((x) => x.spec === src.spec);
+    if (!st || st.off) continue;
+    const pkgIcon = typeof (src.pkg.petrel as any)?.icon === 'string' ? String((src.pkg.petrel as any).icon) : '';
+    for (const pid of st.providers) {
+      const icon = String(rt.authHooks.get(pid)?.icon || rt.providers[pid]?.icon || pkgIcon || '');
+      if (icon) rt.providerIcons[pid] = icon;
     }
   }
   return rt;
