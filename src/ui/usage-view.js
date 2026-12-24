@@ -162,7 +162,7 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
     const cards = data.cards || []
     const actionMap = new Map()
 
-    const cardsHtml = cards.map((c, ci) => {
+    const renderOneCard = (c, ci) => {
       const titleIcon = window.brandIconHtml ? window.brandIconHtml(c.provider + ' ' + c.providerName, 22) : ''
       let body = ''
       if (c.windows && c.windows.length) body += `<div class="flex flex-col gap-1">${c.windows.map(renderQuotaWindowHtml).join('')}</div>`
@@ -207,11 +207,16 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
             <div class="flex flex-wrap items-center gap-2">${titleIcon}<span class="text-[13.5px] font-semibold text-fg">${esc(c.providerName)}</span>${c.plan ? `<span class="mp-badge mp-badge-accent">${esc(c.plan)}</span>` : ''}</div>
             <div class="mt-0.5 truncate text-[11.5px] text-muted">${esc(maskAccountText(c.accountLabel || subLabel, maskOn))}${c.user && !maskOn ? ' · ' + esc(c.user) : ''}</div>
           </div>
-          ${c.error ? `<span class="mp-badge mp-badge-red">异常</span>` : `<span class="inline-flex items-center gap-1 text-[11px] text-muted"><i class="mp-dot"></i></span>`}
+          ${c.off ? '<span class="mp-badge">已停用</span>' : (c.error ? `<span class="mp-badge mp-badge-red">异常</span>` : `<span class="inline-flex items-center gap-1 text-[11px] text-muted"><i class="mp-dot"></i></span>`)}
         </div>
         ${body}
       </div>`
-    }).join('')
+    }
+
+    const activeCards = cards.filter((c) => !c.off)
+    const offCards = cards.filter((c) => c.off)
+    const cardsHtml = activeCards.map((c, ci) => renderOneCard(c, ci)).join('')
+    const offFoldHtml = offCards.length ? `<details class="mt-4 rounded-[10px] bg-pill px-4 py-2.5"><summary class="cursor-pointer text-[12px] text-muted">已停用的供应商（${offCards.length}）· 点击展开查看</summary><div class="mt-3 grid gap-3.5" style="grid-template-columns:repeat(auto-fill,minmax(310px,1fr))">${offCards.map((c, i) => renderOneCard(c, 1000 + i)).join('')}</div></details>` : ''
 
     const bars = ['var(--c1)', 'var(--c2)', 'var(--c3)', 'var(--c4)', 'var(--c5)', 'var(--c6)']
     let bRows = []
@@ -233,7 +238,9 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
           <button type="button" class="mp-btn mp-btn-sm" id="us-refresh-quotas">刷新额度</button>
         </div>
       </div>
-      ${cards.length ? `<div class="grid gap-3.5" style="grid-template-columns:repeat(auto-fill,minmax(310px,1fr))">${cardsHtml}</div>` : `<div class="mp-card py-10 px-5 text-center"><p class="m-0 text-[13px] text-fg2">暂无额度卡片</p><p class="mt-1.5 mb-3 text-[12px] text-muted">添加 API 供应商，或在「插件」页登录支持套餐查询的供应商插件（如 OpenKodo、Factory）后，这里会显示它们的套餐额度与用量窗口。</p><button type="button" class="mp-btn mp-btn-sm" id="us-go-providers">去添加供应商</button></div>`}
+      ${activeCards.length ? `<div class="grid gap-3.5" style="grid-template-columns:repeat(auto-fill,minmax(310px,1fr))">${cardsHtml}</div>` : `<div class="mp-card py-10 px-5 text-center"><p class="m-0 text-[13px] text-fg2">暂无额度卡片</p><p class="mt-1.5 mb-3 text-[12px] text-muted">添加 API 供应商，或在「插件」页登录支持套餐查询的供应商插件（如 OpenKodo、Factory）后，这里会显示它们的套餐额度与用量窗口。</p><button type="button" class="mp-btn mp-btn-sm" id="us-go-providers">去添加供应商</button></div>`}
+
+      ${offFoldHtml}
 
       <div class="mt-5 mb-2.5 px-1"><h2 class="m-0 text-[13.5px] font-semibold">本周期花费与用量</h2></div>
       <div class="grid grid-cols-4 gap-3 max-lg:grid-cols-2">

@@ -610,7 +610,6 @@ adminApp.get("/allowances", async (c) => {
   }
 
   const providerCardsGroups = await Promise.all(providers.map(async (p) => {
-    if (!p.enabled) return [] as AnyObj[];
     const isPluginProvider = p.kind === "plugin" || p.plugin_id;
     if (isPluginProvider) return [] as AnyObj[];
     const keys = allKeys.filter((k) => k.provider_id === p.id);
@@ -645,6 +644,7 @@ adminApp.get("/allowances", async (c) => {
           error: q.error,
           signIn: q.signIn,
           stats: statByProv.get(p.id) || null,
+          off: !p.enabled,
         });
       }
       if (out.length) return out;
@@ -673,6 +673,7 @@ adminApp.get("/allowances", async (c) => {
       stats: statByProv.get(p.id) || null,
       budgetTokens: Number(p.options?.tokenBudget || 0) || 0,
       windows: balanceWindows,
+      off: !p.enabled,
     }];
   }));
   for (const g of providerCardsGroups) cards.push(...g);
