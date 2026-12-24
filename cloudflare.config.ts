@@ -10,8 +10,8 @@ export default defineConfig({
     triggers: [triggers.scheduled({ schedule: '13 * * * *' })],
     entrypoint,
     env: {
-      DB: bindings.d1(),
-      KV: bindings.kv(),
+      DB: bindings.d1({ id: '9df50d32-7daf-4159-ba39-c7040ebd8f42', name: 'petrel-db' }),
+      KV: bindings.kv({ id: '353aa8f5767a4e798c670f66fa390f0a' }),
       ADMIN_TOKEN: bindings.secret(),
     }
   }
