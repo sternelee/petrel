@@ -252,8 +252,8 @@ adminApp.post("/providers/:id/test", async (c) => {
   const modelId = body.model || p.models[0]?.id;
   if (!modelId)
     return c.json({ error: { message: "No model available to test" } }, 400);
-  const model =
-    body.model && body.model.includes("/") ? body.model : `${id}/${modelId}`;
+  const rawModel = String(body.model || modelId);
+  const model = rawModel.startsWith(id + "/") ? rawModel : `${id}/${rawModel}`;
   const started = Date.now();
   const res = await handleGatewayRequest({
     protocol: "chat",
