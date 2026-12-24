@@ -490,6 +490,7 @@ adminApp.get("/routing/preview", async (c) => {
     strategy: r.strategy || "order",
     strategyLabel: meta ? `${meta.label}（${meta.en}）` : (r.strategy || "order"),
     strategyHint: meta?.hint || "",
+    trace: r.trace || [],
     affinityMissing: Boolean(r.affinityMissing),
     candidates: r.seats.slice(0, 80).map((s, i) => ({
       rank: i + 1,

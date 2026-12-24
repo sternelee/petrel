@@ -124,6 +124,7 @@ export interface ResolveResult {
   strategy?: string
   affinityMissing?: boolean
   affinityKey?: string // cache key used for sticky session binding on success
+  trace?: string[]
 }
 
 // Runtime state (per isolate; KV backs cross-isolate affinity)
@@ -179,6 +180,7 @@ export async function resolveCandidates(db: D1Database, rt: PluginRuntime, reque
   const now = Date.now()
   const pin = options.pin
 
+  const trace: string[] = []
   const pairs: { provider: ProviderRow; model: ModelInfo; memberRef: string }[] = []
   const seenPair = new Set<string>()
   const pushPair = (p: ProviderRow, m: ModelInfo, memberRef: string) => {
@@ -247,7 +249,8 @@ export async function resolveCandidates(db: D1Database, rt: PluginRuntime, reque
       if (p) {
         const m = p.models.find((mm) => mm.id === mid || (mm as any).key === mid)
         if (m && !m.disabled) pushPair(p, { ...m, id: mid }, rootMemberRef || ref)
-      }
+        else trace.push(`visitRef: provider=${p.id} modelFound=${Boolean(m)} disabled=${Boolean(m?.disabled)} (models len=${p.models.length})`)
+      } else trace.push(`visitRef: provider '${pid}' not found among ${providers.length} providers`)
       return
     }
     for (const p of providers) {
@@ -267,8 +270,8 @@ export async function resolveCandidates(db: D1Database, rt: PluginRuntime, reque
   }
 
   for (const { provider, model, memberRef } of pairs) {
-    if (!group && !provider.enabled && !pin) continue
-    if (!pairAllowed(model.id, `${provider.id}/${model.id}`)) continue
+    if (!group && !provider.enabled && !pin) { trace.push('skip provider disabled: ' + provider.id); continue }
+    if (!pairAllowed(model.id, `${provider.id}/${model.id}`)) { trace.push('skip not allowed by gateway key: ' + model.id); continue }
     let keys = providerKeysCache.get(provider.id)
     if (!keys) {
       keys = await listKeys(db, provider.id)
@@ -283,12 +286,13 @@ export async function resolveCandidates(db: D1Database, rt: PluginRuntime, reque
       candidates = candidates.filter((k) => !k.cooldown_until || k.cooldown_until <= now)
     }
 
+    trace.push(`pair ${provider.id}/${model.id}: keys total=${keys.length} enabled=${keys.filter(k=>k.enabled).length} candidates=${candidates.length}`)
     for (const key of candidates) {
       let effectiveModel = model
       if (provider.kind === 'plugin' || rt.authHooks.has(provider.id)) {
         const avail = await pluginAccountModels(db, rt, provider.plugin_id || provider.id, key, provider.models)
         const found = avail?.find((m) => m.id === model.id)
-        if (avail && avail.length && !found && !pin) continue
+        if (avail && avail.length && !found && !pin) { trace.push(`skip by pluginAccountModels: avail=${avail.length} ids=${avail.slice(0,6).map(x=>x.id).join(',')} want=${model.id}`); continue }
         if (found) effectiveModel = { ...found, id: model.id, name: found.name || model.name, cost: found.cost || model.cost, limit: found.limit || model.limit, npm: (found as any).npm || model.npm }
       }
       const c = effectiveModel.cost as Record<string, unknown> | undefined
@@ -317,7 +321,7 @@ export async function resolveCandidates(db: D1Database, rt: PluginRuntime, reque
   // Non-group models: sort by account priority/weight (existing behavior)
   if (!group) {
     seats.sort((a, b) => (b.priority || 0) - (a.priority || 0) || (b.weight || 1) - (a.weight || 1))
-    return { seats, bareAllowedByKey: true }
+    return { seats, bareAllowedByKey: true, trace }
   }
 
   const poolKey = group.id
@@ -408,7 +412,7 @@ export async function resolveCandidates(db: D1Database, rt: PluginRuntime, reque
     }
   }
 
-  return { seats: ordered, group, bareAllowedByKey: true, strategy: routingMode, affinityKey }
+  return { seats: ordered, group, bareAllowedByKey: true, strategy: routingMode, affinityKey, trace }
 }
 
 export function matchPattern(pattern: string, value: string): boolean {

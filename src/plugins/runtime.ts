@@ -696,8 +696,9 @@ export async function pluginModelsForAccount(
   ) {
     return { models: fallbackList, fellBack: true };
   }
-  const live = Object.values(res as Record<string, ModelInfo>)
-    .map((m) => ({ ...m, id: m.id || (m as AnyObj).key }))
+  const live: ModelInfo[] = (Array.isArray(res)
+    ? (res as any[]).map((m) => ({ ...m, id: String(m?.id || '') }))
+    : Object.entries(res as Record<string, AnyObj>).map(([key, m]) => ({ ...m, id: String((m as AnyObj)?.id || key) })))
     .filter((m) => (m as AnyObj).status !== "deprecated");
   if (!live.length) return { models: fallbackList, fellBack: true };
   return { models: live, fellBack: false };
