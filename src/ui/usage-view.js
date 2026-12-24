@@ -1,6 +1,6 @@
 /* petrel Usage view — aligned with magpie's Usage Overview (Allowances + stats + spend breakdown) and Requests tabs */
 window.petrelCreateUsageView = function createUsageView(ctx) {
-  const { api, toast, esc, openModal, confirmBox, go, state } = ctx
+  const { api, toast, esc, openModal, confirmBox, go, state, openEditor } = ctx
   const $ = (s, r = document) => r.querySelector(s)
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s))
 
@@ -35,7 +35,7 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
     const m = {
       '5 hours': '5 小时', '5 Hours': '5 小时', '5h': '5 小时',
       '7 days': '7 天', '7 Days': '7 天', '30 days': '30 天', '30 Days': '30 天', 'Weekly': '每周额度', 'weekly': '每周额度',
-      'Monthly': '每月额度', 'monthly': '每月额度', 'Daily': '每日额度', 'Plan': '套餐额度', 'Monthly limit': '月度额度',
+      'Monthly': '每月额度', 'monthly': '每月额度', 'Daily': '每日额度', 'Plan': '套餐额度', 'Monthly limit': '月度额度', 'Month': '月度额度',
     }
     return m[name] || name
   }
@@ -168,12 +168,18 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
       if (c.windows && c.windows.length) body += `<div class="flex flex-col gap-1">${c.windows.map(renderQuotaWindowHtml).join('')}</div>`
       if (c.error) {
         body += `<div class="mt-2 rounded-[8px] px-3 py-2 text-[12px]" style="background:var(--red-soft);color:var(--red)">${esc(String(c.error).slice(0, 240))}</div>`
-        if (c.signIn === 'expired') body += `<div class="mt-2"><button type="button" class="mp-btn mp-btn-sm" data-u-go-plugins="1">前往插件重新登录</button></div>`
+        if (c.signIn === 'expired' || c.error) {
+          if (c.kind === 'plugin' && c.signIn === 'expired') body += `<div class="mt-2"><button type="button" class="mp-btn mp-btn-sm" data-u-go-plugins="1">前往插件重新登录</button></div>`
+          else if (c.kind !== 'plugin') body += `<div class="mt-2"><button type="button" class="mp-btn mp-btn-sm" data-u-edit-prov="${esc(c.provider)}">去供应商更新密钥</button></div>`
+        }
       }
       if (!c.windows?.length && !c.error && c.kind === 'plugin') {
         body += '<p class="m-0 py-2 text-[12px] text-muted">插件未返回额度窗口。</p>'
       }
-      if (c.kind !== 'plugin' || c.kind === 'plugin-local') {
+      if (c.kind === 'provider-plan') {
+        if (c.stats) body += localStatLine(c.stats)
+        if (!c.windows?.length && !c.error) body += '<p class="m-0 mt-2 text-[12px] text-muted">该密钥未返回套餐额度窗口（按量付费密钥可能没有套餐）。</p>'
+      } else if (c.kind !== 'plugin' || c.kind === 'plugin-local') {
         const st = c.stats
         const tokSum = st ? Number(st.input_tokens || 0) + Number(st.output_tokens || 0) : 0
         if (c.budgetTokens > 0) {
@@ -262,6 +268,7 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
     })
     $$('[data-gby]').forEach((b) => { b.onclick = () => { state.usageGroupBy = b.dataset.gby; render() } })
     $$('[data-u-go-plugins]').forEach((b) => { b.onclick = () => go('plugins') })
+    $$('[data-u-edit-prov]').forEach((b) => { b.onclick = () => { if (openEditor) openEditor(b.dataset.uEditProv) } })
     $$('[data-u-act]').forEach((btn) => {
       btn.onclick = () => {
         const entry = actionMap.get(btn.dataset.uAct)

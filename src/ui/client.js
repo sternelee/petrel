@@ -1294,7 +1294,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
   async function renderUsage() {
     if (!state.maskAccounts) state.maskAccounts = localStorage.getItem('petrel_mask_accounts') === '1';
     if (!window.petrelUsageView) {
-      window.petrelUsageView = window.petrelCreateUsageView({ api, toast, esc, openModal, confirmBox, go, state });
+      window.petrelUsageView = window.petrelCreateUsageView({ api, toast, esc, openModal, confirmBox, go, state, openEditor: (pid) => openEditorModal(pid) });
     }
     return window.petrelUsageView.render();
   }

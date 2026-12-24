@@ -43,6 +43,7 @@ import { handleGatewayRequest } from "../gateway/executor";
 import { buildObjectSchema } from "../mcp/server";
 import { enrichModels } from "../models/catalog";
 import { fetchModelsForProvider } from "../models/fetch-models";
+import { fetchProviderPlanQuota, planQuotaSourceFor } from "../models/plan-quota";
 import { AFFINITY_OPTIONS, GROUP_STRATEGIES, normalizeRouting, strategyMeta } from "../gateway/group-routing";
 import { matchesGroupPattern } from "../gateway/router";
 import { resolveCandidates, effectiveProviders } from "../gateway/router";
@@ -608,22 +609,54 @@ adminApp.get("/allowances", async (c) => {
     });
   }
 
-  for (const p of providers) {
-    if (!p.enabled) continue;
+  const providerCardsGroups = await Promise.all(providers.map(async (p) => {
+    if (!p.enabled) return [] as AnyObj[];
     const isPluginProvider = p.kind === "plugin" || p.plugin_id;
-    // For plugin providers: if auth.usage covered its accounts, skip generic duplicate unless provider itself has extra keys shown separately
-    if (isPluginProvider && coveredPluginIds.has(p.id) && !(quotas as AnyObj[]).some((q) => q.provider === p.id && q.error)) continue;
+    if (isPluginProvider) return [] as AnyObj[];
     const keys = allKeys.filter((k) => k.provider_id === p.id);
+    const plainKey = (raw: string) => {
+      if (raw.startsWith("{")) { try { return String(JSON.parse(raw).key || raw) } catch { return raw } }
+      return raw;
+    };
+
+    // Coding Plan quota cards (Kimi Code / Zhipu GLM / Command Code), one per API key like magpie
+    const src = planQuotaSourceFor(p.base_url, p.options?.presetId as string | undefined);
+    if (src && keys.length) {
+      const enabledKeys = keys.filter((k) => k.enabled);
+      const list = (enabledKeys.length ? enabledKeys : keys).slice(0, 4);
+      const results = await Promise.all(list.map(async (k) => {
+        try { return { key: k, q: await fetchProviderPlanQuota(p.base_url, p.options?.presetId as string, plainKey(k.secret), p.options || {}) } }
+        catch (e) { return { key: k, q: { source: src.kind, error: e instanceof Error ? e.message : String(e), windows: [] as any[] } } }
+      }));
+      const out: AnyObj[] = [];
+      for (const r of results) {
+        const q = r.q as any;
+        if (!q.windows?.length && q.error === "no plan in the reply") continue; // pay-as-you-go key without plan -> local stats card
+        out.push({
+          kind: "provider-plan",
+          provider: p.id,
+          providerName: p.name,
+          keyId: r.key.id,
+          accountLabel: r.key.label || p.name + " key",
+          plan: q.plan,
+          renew: q.renew,
+          source: q.source,
+          windows: q.windows || [],
+          error: q.error,
+          signIn: q.signIn,
+          stats: statByProv.get(p.id) || null,
+        });
+      }
+      if (out.length) return out;
+    }
+
     const balanceWindows: AnyObj[] = [];
     const balanceUrl = String(p.options?.balanceUrl || "");
     const balancePath = String(p.options?.balancePath || "");
-    if (balanceUrl && keys.length && !isPluginProvider) {
+    if (balanceUrl && keys.length) {
       const firstKey = keys.find((k) => k.enabled) || keys[0];
       try {
-        const r = await fetch(balanceUrl, {
-          headers: { Authorization: `Bearer ${firstKey.secret}`, "content-type": "application/json" },
-          signal: AbortSignal.timeout(8000),
-        });
+        const r = await fetch(balanceUrl, { headers: { Authorization: `Bearer ${plainKey(firstKey.secret)}`, "content-type": "application/json" }, signal: AbortSignal.timeout(8000) });
         const data = await r.json().catch(() => null);
         const raw = balancePath ? readDotPath(data, balancePath) : readDotPath(data, "balance") ?? readDotPath(data, "data.balance") ?? readDotPath(data, "total_balance");
         const num = Number(raw);
@@ -632,18 +665,18 @@ adminApp.get("/allowances", async (c) => {
         }
       } catch {}
     }
-    cards.push({
-      kind: isPluginProvider ? "plugin-local" : "provider",
+    return [{
+      kind: "provider",
       provider: p.id,
       providerName: p.name,
       keyCount: keys.length,
       stats: statByProv.get(p.id) || null,
       budgetTokens: Number(p.options?.tokenBudget || 0) || 0,
       windows: balanceWindows,
-    });
-  }
+    }];
+  }));
+  for (const g of providerCardsGroups) cards.push(...g);
 
-  // Also show balance/budget card for plugin accounts that had no auth.usage at all (keys exist on non-covered plugin providers)
   return c.json({ period, since, cards, totals: usage, hasCheckin: [...rt.authHooks.values()].some((a) => Boolean(a.checkin)) });
 });
 
