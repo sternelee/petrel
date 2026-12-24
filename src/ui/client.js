@@ -1506,7 +1506,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
         <div class="mp-card p-4">
           <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
-              <div class="flex flex-wrap items-center gap-2"><span class="font-semibold text-fg">${esc(s.name)}</span><span class="mono text-[11px] text-muted">v${esc(s.version)}</span>
+              <div class="flex flex-wrap items-center gap-2"><span class="font-semibold text-fg">${esc(s.displayName || s.name)}</span><span class="mono text-[11px] text-muted">v${esc(s.version)}</span>
                 ${s.providers.length ? '<span class="mp-badge mp-badge-accent">供应商</span>' : ""}${s.middleware ? '<span class="mp-badge">中间件</span>' : ""}${s.strategies.length ? '<span class="mp-badge">路由策略</span>' : ""}${s.hooks ? '<span class="mp-badge">请求钩子</span>' : ""}
               </div>
               ${s.providers.length ? `<div class="mt-1.5 text-[12px] text-muted">提供供应商：<code>${s.providers.map(esc).join(", ")}</code></div>` : ""}
