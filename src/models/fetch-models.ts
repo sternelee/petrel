@@ -17,9 +17,29 @@ export async function fetchModelsForProvider(db: D1Database, p: ProviderRow, opt
   const chosen = opts.keyId ? keys.find((k) => k.id === opts.keyId) : keys.find((k) => k.enabled) || keys[0]
   if (p.options?.oauth === 'codex' || p.options?.oauth === 'claude') {
     if (!chosen) throw new Error('尚未添加订阅账号，请先完成授权登录')
-    const live = await fetchSubscriptionModels(db, p, chosen)
-    const prevOff = new Set((p.models || []).filter((m) => (m as any).disabled).map((m) => m.id))
-    return live.map((m) => (prevOff.has(m.id) ? { ...m, disabled: true } as any : m))
+    const parsed = await fetchSubscriptionModels(db, p, chosen)
+    if (!parsed.length) throw new Error('订阅账号未返回可用模型')
+    const byId = new Map(p.models.map((m) => [m.id, m]))
+    const merged = p.models.map((m) => ({ ...m }))
+    for (const fm of parsed) {
+      const old = byId.get(fm.id)
+      if (old) {
+        const idx = merged.findIndex((m) => m.id === fm.id)
+        merged[idx] = {
+          ...old, ...fm,
+          disabled: old.disabled, // preserve user's selection
+          name: old.name || fm.name,
+          cost: old.cost || fm.cost,
+          limit: { ...(fm.limit || {}), ...(old.limit || {}) },
+          fetched: true,
+        }
+      } else {
+        merged.push({ ...fm, disabled: false, fetched: true })
+      }
+    }
+    const options = { ...p.options, fetchedAt: Date.now() }
+    await upsertProvider(db, { ...p, baseUrl: p.base_url, models: merged, options }, p)
+    return { ok: true, total: merged.length, fetchedCount: parsed.length, models: enrichModels(merged), fetchedAt: options.fetchedAt }
   }
   let apiKey = opts.apiKey
   if (!apiKey && chosen) {
