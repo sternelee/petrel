@@ -34,7 +34,7 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
   function winNameZh(name) {
     const m = {
       '5 hours': '5 小时', '5 Hours': '5 小时', '5h': '5 小时',
-      '7 days': '7 天', '7 Days': '7 天', 'Weekly': '每周额度', 'weekly': '每周额度',
+      '7 days': '7 天', '7 Days': '7 天', '30 days': '30 天', '30 Days': '30 天', 'Weekly': '每周额度', 'weekly': '每周额度',
       'Monthly': '每月额度', 'monthly': '每月额度', 'Daily': '每日额度', 'Plan': '套餐额度', 'Monthly limit': '月度额度',
     }
     return m[name] || name
