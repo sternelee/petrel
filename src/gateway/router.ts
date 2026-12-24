@@ -49,6 +49,11 @@ export function hashSessionSeed(text: string): string {
 
 const modelsCache = new Map<string, { at: number; models: ModelInfo[] }>()
 
+export function invalidatePluginModelsCache(pid?: string): void {
+  if (!pid) { modelsCache.clear(); return }
+  for (const k of [...modelsCache.keys()]) if (k.startsWith(pid + ':')) modelsCache.delete(k)
+}
+
 export async function effectiveProviders(db: D1Database, rt: PluginRuntime): Promise<{ all: ProviderRow[]; modelsByProvider: Map<string, ModelInfo[]> }> {
   const dbProviders = await listProviders(db)
   const all: ProviderRow[] = [...dbProviders]

@@ -1,12 +1,16 @@
-import { listKeys, upsertProvider } from '../db/store'
+import { listKeys, listProviders, upsertProvider } from '../db/store'
 import type { ProviderRow } from '../types'
 import { enrichModels, parseModelsResponse } from './catalog'
+import { getFreshPluginAuth, getPluginRuntime } from '../plugins/runtime'
+import { invalidatePluginModelsCache } from '../gateway/router'
 
 type AnyObj = Record<string, any>
 
 export async function fetchModelsForProvider(db: D1Database, p: ProviderRow, opts: { keyId?: string; apiKey?: string } = {}) {
-  if (p.kind === 'plugin' || p.plugin_id) {
-    throw new Error('插件供应商的模型由插件 provider.models 钩子自动提供，无需拉取')
+  const rt = await getPluginRuntime(db)
+  const pid = p.plugin_id || p.id
+  if (p.kind === 'plugin' || p.plugin_id || rt.authHooks.has(pid)) {
+    return refreshPluginProviderModels(db, rt, p, pid, opts)
   }
   const keys = await listKeys(db, p.id)
   const chosen = opts.keyId ? keys.find((k) => k.id === opts.keyId) : keys.find((k) => k.enabled) || keys[0]
@@ -80,3 +84,92 @@ function matchSimple(pat: string, id: string): boolean {
   }
   return id.toLowerCase().includes(pat.toLowerCase())
 }
+
+
+async function refreshPluginProviderModels(db: D1Database, rt: any, p: ProviderRow, pid: string, opts: { keyId?: string }) {
+  const cfgProv = rt.providers[pid] || {}
+  const baseModels: Record<string, any> = { ...(cfgProv.models || {}) }
+  const normalizedBase = Object.fromEntries(Object.entries(baseModels).map(([k, m]: [string, any]) => [k, { ...m, id: m.id || k }]))
+  const providerArg = { id: pid, name: cfgProv.name || pid, ...cfgProv, models: normalizedBase }
+  const modelsHook = rt.modelsHooks.get(pid)
+
+  let collected: Record<string, any> = {}
+  let usedFallback = false
+  let lastError = ''
+
+  const callHook = async (auth: AnyObj | undefined, keyIdLabel: string) => {
+    if (!modelsHook) return
+    try {
+      const promise = Promise.resolve(modelsHook(providerArg, { auth }))
+      const timeoutP = new Promise<never>((_, rej) => setTimeout(() => rej(new Error('provider.models 超时')), 30000))
+      const res = await Promise.race([promise, timeoutP])
+      if (!res || typeof res !== 'object') return
+      const isFb = Boolean(res[Symbol.for('magpie.fellBack')])
+      const entries = Array.isArray(res) ? res.map((m: any) => [m.id, m]) : Object.entries(res)
+      if (!entries.length) return
+      if (isFb && Object.keys(collected).length) return // keep live results over fallback list
+      if (isFb) usedFallback = true
+      for (const [k, m] of entries as [string, any][]) {
+        const id = String(m?.id || k)
+        if (!id) continue
+        const prev = collected[id]
+        collected[id] = prev ? { ...m, id, limit: { ...(m.limit || {}), ...(prev.limit || {}) }, cost: m.cost || prev.cost } : { ...m, id }
+      }
+      void keyIdLabel
+    } catch (e) {
+      lastError = e instanceof Error ? e.message : String(e)
+    }
+  }
+
+  const allKeys = await listKeys(db, pid)
+  const enabledKeys = opts.keyId ? allKeys.filter((k) => k.id === opts.keyId) : allKeys.filter((k) => k.enabled)
+  if (enabledKeys.length) {
+    for (const keyRow of enabledKeys) {
+      const auth = await getFreshPluginAuth(db, keyRow, rt.authHooks.get(pid))
+      await callHook(auth, keyRow.id)
+    }
+  } else {
+    // No signed-in account: ask hook anyway (many plugins return default/public catalog without auth)
+    await callHook(undefined, 'anonymous')
+  }
+
+  // Fallback to static config models when hook is absent or failed completely
+  if (!Object.keys(collected).length) {
+    collected = { ...normalizedBase }
+    usedFallback = true
+    if (!modelsHook && Object.keys(collected).length === 0) throw new Error('插件未声明模型列表（config 与 provider.models 均为空）')
+  }
+
+  // Normalize fields so ModelInfo has id/name/limit/context while keeping OpenCode api/provider fields for modelWire
+  const parsed = Object.values(collected).map((m: any) => ({
+    ...m,
+    id: String(m.id),
+    name: m.name || String(m.id),
+    limit: m.limit || (m.context || m.context_length ? { context: m.context || m.context_length, output: m.output || m.max_output_tokens } : undefined),
+    fetched: true,
+  }))
+
+  // Preserve user's disabled selection on known ids and keep manual models
+  const oldById = new Map((p.models || []).map((m) => [m.id, m]))
+  const merged = parsed.map((m: any) => {
+    const old = oldById.get(m.id)
+    return old ? { ...old, ...m, disabled: old.disabled, cost: m.cost || old.cost, limit: m.limit || old.limit } : m
+  })
+  const fetchedIds = new Set(parsed.map((m: any) => m.id))
+  for (const m of p.models || []) if (m.manual && !fetchedIds.has(m.id)) merged.push(m)
+
+  invalidatePluginModelsCache(pid)
+  const options = { ...p.options, fetchedAt: Date.now() }
+  await upsertProvider(db, {
+    id: p.id,
+    pluginId: pid,
+    kind: 'plugin',
+    baseUrl: p.base_url || cfgProv.api || '',
+    npm: p.npm || cfgProv.npm || '@ai-sdk/openai-compatible',
+    models: merged,
+    options,
+  }, (await listProviders(db)).find((x) => x.id === p.id))
+
+  return { ok: true, total: merged.length, fetchedCount: parsed.length, models: enrichModels(merged), fetchedAt: options.fetchedAt, ...(usedFallback ? { note: lastError ? `在线目录未取到（${lastError.slice(0, 120)}），已使用内置模型列表` : '已加载插件内置模型列表' } : {}) }
+}
+

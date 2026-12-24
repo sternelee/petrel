@@ -228,7 +228,9 @@ adminApp.delete("/providers/:id", async (c) => {
 adminApp.post("/providers/:id/fetch-models", async (c) => {
   const db = c.env.DB;
   const id = c.req.param("id");
-  const p = (await listProviders(db)).find((x) => x.id === id);
+  const rt = await getPluginRuntime(db);
+  const { all: effectiveAll } = await effectiveProviders(db, rt);
+  const p = effectiveAll.find((x) => x.id === id);
   if (!p) return c.json({ error: { message: `Provider ${id} not found` } }, 404);
   const body = await c.req.json().catch(() => ({})) as AnyObj;
   try {
