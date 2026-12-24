@@ -101,6 +101,36 @@ function resolveLocalDir(dir: string): Partial<Record<'main' | 'middleware' | 'g
 function resolveSpec(spec: string, root: string, files: ResolvedSource['files']): { dir?: string; pkg?: Record<string, unknown>; error?: string } {
   const isPath = spec.startsWith('.') || spec.startsWith('/') || spec.startsWith('file:') || spec.startsWith('~')
   const cleanSpec = spec.replace(/^file:/, '')
+  if (cleanSpec.startsWith('github:')) {
+    const repoPath = cleanSpec.slice('github:'.length).split('#')[0]
+    const baseName = (repoPath.split('/').pop() || '').trim()
+    const searchDirs = [path.join(root, 'node_modules'), path.join(root, 'plugins', 'node_modules')]
+    for (const dir of searchDirs) {
+      if (!fs.existsSync(dir)) continue
+      const candidates = [baseName]
+      // also scan packages whose package.json name matches baseName
+      for (const entry of fs.readdirSync(dir)) {
+        if (entry.startsWith('.')) continue
+        if (entry.startsWith('@')) {
+          for (const sub of fs.readdirSync(path.join(dir, entry))) {
+            const pj = readJson(path.join(dir, entry, sub, 'package.json'))
+            if (pj?.name === baseName) candidates.unshift(`${entry}/${sub}`)
+          }
+        } else {
+          const pj = readJson(path.join(dir, entry, 'package.json'))
+          if (pj?.name === baseName && !candidates.includes(entry)) candidates.push(entry)
+        }
+      }
+      for (const rel of candidates) {
+        const pkgDir = path.join(dir, rel)
+        if (fs.existsSync(path.join(pkgDir, 'package.json'))) {
+          Object.assign(files, resolveLocalDir(pkgDir))
+          return { dir: pkgDir, pkg: readJson(path.join(pkgDir, 'package.json')) || {} }
+        }
+      }
+    }
+    return { error: `GitHub package '${cleanSpec}' not installed. Run "bun add ${cleanSpec}" first so it is locked in package.json and node_modules.` }
+  }
   if (isPath) {
     const bases = [root, path.join(root, 'plugins')]
     let target = ''

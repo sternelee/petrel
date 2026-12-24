@@ -8,6 +8,7 @@
         "@lobehub/icons": "^6.21.0",
         "@magpie-community/opencode-factory-auth": "^0.1.75",
         "hono": "^5.0.0",
+        "opencode-vercel-token-pass-auth": "github:prnake/opencode-vercel-token-pass-auth",
         "openkodo": "^0.3.7",
       },
       "devDependencies": {
@@ -924,6 +925,8 @@
     "oniguruma-to-es": ["oniguruma-to-es@4.3.6", "", { "dependencies": { "oniguruma-parser": "^0.12.2", "regex": "^6.1.0", "regex-recursion": "^6.0.2" } }, "sha512-csuQ9x3Yr0cEIs/Zgx/OEt9iBw9vqIunAPQkx19R/fiMq2oGVTgcMqO/V3Ybqefr1TBvosI6jU539ksaBULJyA=="],
 
     "open-bot-avatar": ["open-bot-avatar@0.3.0", "", {}, "sha512-3P0o8eiClHHiLr7lIFZE/WxUtqHLjVb0xQ0PqYzA48XG/oQlWyeIdcY0egK6H8AgFuoY1aKVhc8QKSaj4z5ZOw=="],
+
+    "opencode-vercel-token-pass-auth": ["opencode-vercel-token-pass-auth@github:prnake/opencode-vercel-token-pass-auth#e6117da", {}, "prnake-opencode-vercel-token-pass-auth-e6117da", "sha512-gX9qdB2/2+AeTIjnBnNtz7CQKFptEY+PomaGCmkmthyslpklkrBbwl3HBpvTHE0FQW5oUf6qqxrXbKn+QZvK+A=="],
 
     "openkodo": ["openkodo@0.3.7", "", {}, "sha512-O8OGFRCEooiJ1GlFxE1NTn2m3yOKzrhrJ6Q+U9SQBnxqDbh5nHGHR4R53Jr0dSxHyLwLuchxJkeuxnUYoFsXmw=="],
 

@@ -14,6 +14,7 @@
     "@lobehub/icons": "^6.21.0",
     "@magpie-community/opencode-factory-auth": "^0.1.75",
     "hono": "^5.0.0",
+    "opencode-vercel-token-pass-auth": "github:prnake/opencode-vercel-token-pass-auth",
     "openkodo": "^0.3.7"
   },
   "devDependencies": {

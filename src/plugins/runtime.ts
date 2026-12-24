@@ -66,6 +66,7 @@ export interface PluginRuntime {
   tools: { plugin: string; name: string; def: AnyObj }[];
   sourcesStatus: {
     spec: string;
+    displayName?: string;
     name: string;
     shortName: string;
     version: string;
@@ -250,6 +251,7 @@ async function buildRuntime(
     const st: PluginRuntime["sourcesStatus"][number] = {
       spec: s.spec,
       name: s.name,
+      displayName: String((s.pkg.petrel as any)?.name || s.name || s.name),
       shortName: s.shortName,
       version: s.pkg.version,
       off: !enabled,
@@ -320,7 +322,7 @@ async function buildRuntime(
       for (const fn of fns) {
         try {
           const hooks = (await withTimeout(
-            Promise.resolve(fn(input, s.manifestOptions ?? undefined)),
+            Promise.resolve(fn(input, options)),
             10000,
             null,
           )) as AnyObj | null;
@@ -354,6 +356,12 @@ async function buildRuntime(
               String(hooks.provider.id),
               hooks.provider.models,
             );
+          }
+          else if (hooks.auth?.provider && typeof hooks.auth.models === "function") {
+            // Compat: some plugins expose models(getAuth) under auth.models
+            const pid = String(hooks.auth.provider);
+            const mfn = hooks.auth.models;
+            rt.modelsHooks.set(pid, (_prov: any, ctx: any) => mfn(async () => ctx?.auth ?? null));
           }
           if (typeof hooks["chat.headers"] === "function")
             rt.chatHeadersHooks.push(hooks["chat.headers"]);

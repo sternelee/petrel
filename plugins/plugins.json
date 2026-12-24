@@ -5,6 +5,9 @@
     },
     {
       "spec": "openkodo"
+    },
+    {
+      "spec": "github:prnake/opencode-vercel-token-pass-auth"
     }
   ]
 }
