@@ -130,7 +130,173 @@ window.createProviderEditor = function createProviderEditor(ctx) {
     function hostOf(url) { try { return new URL(url).host } catch { return url || '本地端点' } }
     function originOf(url) { try { return new URL(url).origin } catch { return '#' } }
 
+    // ---- Model chip right-click menu (aligned with magpie openRowMenu / modelActs) ----
+    let rowMenuState = null
+    function closeRowMenu() {
+      if (!rowMenuState) return
+      const st = rowMenuState
+      rowMenuState = null
+      st.box.remove()
+      document.removeEventListener('mousedown', st.outside, true)
+      document.removeEventListener('keydown', st.keys, true)
+      document.removeEventListener('scroll', st.scroll, true)
+      window.removeEventListener('resize', st.resize)
+    }
+    function placeRowMenu(box, at) {
+      const pad = 8
+      const vw = window.innerWidth, vh = window.innerHeight
+      const w = box.offsetWidth, h = box.offsetHeight
+      let x = at.x, y = at.y
+      if (x + w + pad > vw) x = Math.max(pad, vw - w - pad)
+      if (y + h + pad > vh) {
+        const above = at.y - h
+        if (above >= pad) y = above
+        else { y = Math.max(pad, vh - h - pad); box.style.maxHeight = Math.max(vh - pad * 2, h) + 'px' }
+      }
+      box.style.left = Math.max(pad, x) + 'px'
+      box.style.top = Math.max(pad, y) + 'px'
+    }
+    function openRowMenu(anchor, acts, at) {
+      const again = rowMenuState && rowMenuState.anchor === anchor
+      closeRowMenu()
+      if (again) return
+      const box = document.createElement('div')
+      box.className = 'mp-row-menu'
+      box.setAttribute('role', 'menu')
+      box.oncontextmenu = (e) => e.preventDefault()
+      const items = []
+      const icon = (d) => `<svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg>`
+      for (const o of acts) {
+        if (o.sep) { const sp = document.createElement('div'); sp.className = 'rm-sep'; box.append(sp) }
+        const b = document.createElement('button')
+        b.type = 'button'; b.className = 'rm-item'; b.setAttribute('role', 'menuitem')
+        b.disabled = !!o.off
+        b.innerHTML = `${o.icon ? icon(o.icon) : ''}<span class="rm-name">${esc(o.name)}</span>${o.key ? `<span class="rm-key">${esc(o.key)}</span>` : ''}`
+        if (o.tip) b.title = o.tip
+        if (o.why) { b.classList.add('has-why'); b.title = o.why; b.querySelector('.rm-name').insertAdjacentHTML('beforeend', `<span class="rm-why">${esc(o.why)}</span>`) }
+        b.onclick = (e) => { e.stopPropagation(); closeRowMenu(); try { o.run(e) } catch (err) { toast(err && err.message ? err.message : String(err), 'error') } }
+        box.append(b)
+        if (!o.off) items.push(b)
+      }
+      document.body.append(box)
+      placeRowMenu(box, at || { x: 0, y: 0 })
+      const outside = (e) => { if (!box.contains(e.target) && !(anchor && anchor.contains(e.target))) closeRowMenu() }
+      const scroll = (e) => { if (!box.contains(e.target)) closeRowMenu() }
+      const keys = (e) => {
+        if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); closeRowMenu(); return }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault()
+          if (!items.length) return
+          const i = items.indexOf(document.activeElement)
+          const next = e.key === 'ArrowDown' ? (i + 1) % items.length : (i - 1 + items.length) % items.length
+          items[next].focus()
+        } else if (e.key === 'Enter' && document.activeElement && items.includes(document.activeElement)) {
+          e.preventDefault(); document.activeElement.click()
+        }
+      }
+      const resize = () => closeRowMenu()
+      document.addEventListener('mousedown', outside, true)
+      document.addEventListener('keydown', keys, true)
+      document.addEventListener('scroll', scroll, true)
+      window.addEventListener('resize', resize)
+      rowMenuState = { box, anchor, outside, keys, scroll, resize }
+      items[0]?.focus({ preventScroll: true })
+    }
+
+    const ICON_PLAY = 'M5.5 3.5v9L12.5 8z'
+    const ICON_COPY = 'M5.5 5.5V3.5h7v7h-2M3.5 5.5h7v7h-7z'
+    const ICON_GROUP = 'M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM11.5 9.5v4M9.5 11.5h4'
+    const ICON_IMAGE = 'M2.5 3.5h11v9h-11zM2.5 10.5l3-3 2.5 2.5 2-2 3 3'
+    const ICON_SLIDERS = 'M2.5 4.5h11M2.5 11.5h11M5.5 2.5v4M10.5 9.5v4'
+    const ICON_CHECK = 'M3 8.5l3.2 3L13 4.5'
+    const ICON_X = 'M4 4l8 8M12 4l-8 8'
+
+    function modelImageInputOn(m) {
+      const pref = m?.modelPrefs?.images ?? m?.images
+      if (typeof pref === 'boolean') return pref
+      const inp = m?.modalities?.input
+      if (Array.isArray(inp)) return inp.includes('image')
+      return /vision|-vl|4o|flash|multimodal/i.test(String(m?.id || ''))
+    }
+
+    function testOneModel(m) {
+      if (ed.isNew) { toast('请先保存供应商再测试模型', 'error'); return }
+      if (!m) return
+      const title = `测试模型 ${m.id}`
+      openModal({
+        title, hideOk: true, wide: false,
+        body: `<div class="flex flex-col gap-2 text-[12.5px]"><div class="flex items-center justify-between rounded-[7px] bg-pill px-3 py-2"><span class="mono truncate">${esc(m.id)}</span><span id="otm-state" style="color:var(--accent)">测试中…</span></div><div id="otm-result" class="mono whitespace-pre-wrap break-all rounded-[7px] p-3 text-[12px]" style="background:var(--card-2);border:.5px solid var(--line-2);max-height:240px;overflow:auto;color:var(--muted)">等待响应…</div></div>`,
+        onMount() {
+          ;(async () => {
+            try {
+              const r = await api('/providers/' + encodeURIComponent(ed.p.id) + '/test', { method: 'POST', body: JSON.stringify({ model: m.id, maxTokens: 32 }) })
+              const st = document.getElementById('otm-state'), res = document.getElementById('otm-result')
+              if (!st || !res) return
+              if (r.ok) {
+                st.innerHTML = `<span style="color:var(--green)">✓ ${r.ms} ms</span>`
+                const txt = r.response?.choices?.[0]?.message?.content ?? JSON.stringify(r.response, null, 2)
+                res.textContent = String(txt)
+              } else {
+                st.innerHTML = `<span style="color:var(--red)">✕ HTTP ${r.status}</span>`
+                res.textContent = JSON.stringify(r.response?.error || r.response, null, 2).slice(0, 2000)
+              }
+              toast(r.ok ? `模型 ${m.id} 测试通过（${r.ms} ms）` : `模型 ${m.id} 测试失败（HTTP ${r.status}）`, r.ok ? 'ok' : 'error')
+            } catch (e) {
+              const st = document.getElementById('otm-state'), res = document.getElementById('otm-result')
+              if (st) st.innerHTML = `<span style="color:var(--red)">✕ 失败</span>`
+              if (res) res.textContent = e.message
+              toast('测试失败：' + e.message, 'error')
+            }
+          })()
+        },
+      })
+    }
+
+    async function addModelToGroup(m) {
+      const full = `${ed.p.id}/${m.id}`
+      let groups
+      try { groups = await api('/groups') } catch (e) { toast('读取路由组失败：' + e.message, 'error'); return }
+      if (!groups.length) {
+        // No groups yet: ask for a name and create one containing this model
+        openModal({
+          title: '新建路由组并加入模型', okText: '创建',
+          body: `<div class="flex flex-col gap-3"><div><label class="mb-1 block text-[12px] text-muted">路由组名称</label><input id="otg-name" class="mp-input w-full" placeholder="例如 coding" /></div><div class="text-[12px] text-muted">将自动加入模型 <span class="mono text-fg">${esc(full)}</span></div></div>`,
+          async onOk(body) {
+            const name = body.querySelector('#otg-name').value.trim()
+            if (!name) throw new Error('请填写路由组名称')
+            const id = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || ('group-' + Date.now())
+            await api('/groups', { method: 'POST', body: JSON.stringify({ id, name, members: [full], routing: 'order' }) })
+            toast(`已创建路由组「${name}」并加入 ${m.id}`)
+          },
+        })
+        return
+      }
+      openModal({
+        title: `将 ${m.id} 加入路由组`, okText: '保存',
+        body: `<div class="flex flex-col gap-1.5" id="otg-list">${groups.map((g) => {
+          const has = (g.members || g.models || []).includes(full)
+          return `<label class="flex cursor-pointer items-center gap-2.5 rounded-[8px] px-3 py-2 text-[13px]" style="border:.5px solid var(--line-2)"><input type="checkbox" class="pe-check otg-chk" data-gid="${esc(g.id)}" ${has ? 'checked' : ''} /><span class="flex-1 truncate">${esc(g.name)}</span><span class="text-[11px] text-muted mono">${esc(g.id)}</span></label>`
+        }).join('')}</div><div class="mt-2 text-[11.5px] text-muted">取消勾选会从该路由组移除该模型（保存时生效）。</div>`,
+        async onOk(body) {
+          const checked = new Set(Array.from(body.querySelectorAll('.otg-chk:checked')).map((x) => x.dataset.gid))
+          let changed = 0
+          for (const g of groups) {
+            const members = [...(g.members || g.models || [])]
+            const has = members.includes(full)
+            const want = checked.has(g.id)
+            if (want && !has) { members.push(full); changed++ }
+            else if (!want && has) { members.splice(members.indexOf(full), 1); changed++ }
+            else continue
+            await api('/groups/' + encodeURIComponent(g.id), { method: 'PUT', body: JSON.stringify({ name: g.name, members, routing: g.routing, options: g.options, enabled: g.enabled }) })
+          }
+          toast(changed ? `已更新 ${changed} 个路由组的模型成员` : '路由组成员未变化')
+        },
+      })
+    }
+
+
     function draw() {
+      closeRowMenu()
       const V = container
       const p = ed.p
       const models = p.models || []
@@ -406,7 +572,7 @@ ${endpointRowsHtml()}
         const idx = ed.p.models.indexOf(m)
         const on = !m.disabled
         const tag = ed.filterTab === 'used' && usageCounts[m.id] ? `${usageCounts[m.id]}次` : contextLabelOf(m.limit?.context)
-        const title = `系列: ${m.family || 'other'} · 分类: ${(m.categories || []).join('/') || '文本'}（点击${on ? '取消勾选' : '勾选'}）`
+        const title = `系列: ${m.family || 'other'} · 分类: ${(m.categories || []).join('/') || '文本'}（点击${on ? '取消勾选' : '勾选'} · 右键：测试 / 复制 / 路由组 / 设置）`
         return `<button type="button" class="mp-model-chip ${on ? 'on' : ''}" data-vi="${idx}" title="${esc(title)}">${on ? '✓ ' : ''}${window.brandIconHtml ? window.brandIconHtml(m.id, 14) : ""}<span>${esc(m.name || m.id)}</span>${tag ? `<span class="mp-chip-tag">${esc(tag)}</span>` : ''}</button>`
       }
 
@@ -433,13 +599,38 @@ ${endpointRowsHtml()}
       }
 
       box.querySelectorAll('[data-vi]').forEach((btn) => {
+        const m = ed.p.models[Number(btn.dataset.vi)]
+        if (!m) return
         btn.onclick = () => {
-          const m = ed.p.models[Number(btn.dataset.vi)]
-          if (!m) return
           m.disabled = !m.disabled
           markDirty()
           drawChips()
           updateCountLabel()
+        }
+        btn.oncontextmenu = (e) => {
+          e.preventDefault()
+          const idx = Number(btn.dataset.vi)
+          const model = ed.p.models[idx]
+          if (!model) return
+          const imgOn = modelImageInputOn(model)
+          const acts = [
+            { name: '测试此模型', icon: ICON_PLAY, tip: '向该模型发送一条最小请求以确认可用', run: () => testOneModel(model) },
+            { name: '复制模型 ID', icon: ICON_COPY, tip: model.id, run: () => { copyText(model.id); toast(`已复制模型 ID：${model.id}`) } },
+            { name: '复制完整 ID', icon: ICON_COPY, tip: `${ed.p.id}/${model.id}`, run: () => { const full = `${ed.p.id}/${model.id}`; copyText(full); toast(`已复制完整 ID：${full}`) } },
+            { name: '加入路由组…', icon: ICON_GROUP, sep: true, tip: '把该模型加入或移出路由组', run: () => { addModelToGroup(model).catch((err) => toast(err.message || String(err), 'error')) } },
+            { name: imgOn ? '关闭图片输入' : '开启图片输入', icon: ICON_IMAGE, tip: '标记该模型是否接受图片输入（用于模型分类与多模态路由提示）', run: () => {
+              const next = !imgOn
+              const cur = Array.isArray(model.modalities?.input) ? [...model.modalities.input] : []
+              const rest = cur.filter((x) => x !== 'image')
+              model.modalities = { ...(model.modalities || {}), input: next ? [...rest, 'image'] : (rest.length ? rest : ['text']) }
+              model.images = next
+              markDirty(); drawChips()
+              toast(next ? `${model.id} 已标记为支持图片输入` : `${model.id} 已关闭图片输入`, 'info')
+            } },
+            { name: '模型设置…', icon: ICON_SLIDERS, tip: '上下文窗口、推理、价格与标签', run: () => openModelSettings(idx) },
+            { name: model.disabled ? '勾选此模型' : '取消勾选此模型', icon: model.disabled ? ICON_CHECK : ICON_X, sep: true, run: () => { model.disabled = !model.disabled; markDirty(); drawChips(); updateCountLabel() } },
+          ]
+          openRowMenu(btn, acts, { x: e.clientX, y: e.clientY })
         }
       })
       const restBtn = document.getElementById('pe-show-rest')
@@ -503,6 +694,59 @@ ${endpointRowsHtml()}
         if (!silent) toast('供应商已保存')
         return saved
       })
+    }
+
+    function openModelSettings(preselectIdx) {
+      const models = ed.p.models || []
+      if (!models.length) return toast('模型列表为空', 'error')
+      openModal({
+          title: '模型设置（上下文 / 推理 / 价格 / 分类标签）', okText: '应用到模型',
+          body: `
+            <div class="flex flex-col gap-3">
+              <div><label class="mb-1 block text-[12px] text-muted">选择要修改的模型</label><select id="ms-id" class="mp-select mono w-full">${models.map((m, i) => `<option value="${i}">${esc(m.id)}</option>`).join('')}</select></div>
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="mb-1 block text-[12px] text-muted">上下文窗口（如 200000 或 1m）</label><input id="ms-ctx" class="mp-input mono w-full" /></div>
+                <div><label class="mb-1 block text-[12px] text-muted">最大输出 tokens</label><input id="ms-out" type="number" class="mp-input mono w-full" /></div>
+              </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="mb-1 block text-[12px] text-muted">输入价格 $/百万 tokens</label><input id="ms-pin" type="number" step="0.01" class="mp-input mono w-full" /></div>
+                <div><label class="mb-1 block text-[12px] text-muted">输出价格 $/百万 tokens</label><input id="ms-pout" type="number" step="0.01" class="mp-input mono w-full" /></div>
+              </div>
+              <div class="flex items-center gap-5">
+                <label class="flex items-center gap-2 text-[12.5px]"><input type="checkbox" id="ms-reasoning" class="pe-check" />支持推理 reasoning</label>
+                <label class="flex items-center gap-2 text-[12.5px]"><input type="checkbox" id="ms-free" class="pe-check" />套餐免费模型 free</label>
+              </div>
+              <div><label class="mb-1 block text-[12px] text-muted">自定义展示标签 tag（最多 16 字）</label><input id="ms-tag" class="mp-input w-full" maxlength="16" /></div>
+            </div>`,
+          onMount(body) {
+            const fill = () => {
+              const m = models[Number(body.querySelector('#ms-id').value)]
+              body.querySelector('#ms-ctx').value = m.limit?.context || ''
+              body.querySelector('#ms-out').value = m.limit?.output || ''
+              body.querySelector('#ms-pin').value = m.cost?.input ?? ''
+              body.querySelector('#ms-pout').value = m.cost?.output ?? ''
+              body.querySelector('#ms-reasoning').checked = Boolean(m.reasoning)
+              body.querySelector('#ms-free').checked = Boolean(m.free)
+              body.querySelector('#ms-tag').value = m.tag || ''
+            }
+            body.querySelector('#ms-id').onchange = fill
+            if (typeof preselectIdx === 'number' && preselectIdx >= 0 && preselectIdx < models.length) body.querySelector('#ms-id').value = String(preselectIdx)
+            fill()
+          },
+          async onOk(body) {
+            const m = ed.p.models[Number(body.querySelector('#ms-id').value)]
+            const ctxVal = parseContextSize(body.querySelector('#ms-ctx').value) || undefined
+            m.limit = { ...(m.limit || {}), context: ctxVal, output: Number(body.querySelector('#ms-out').value || 0) || undefined }
+            const pin = body.querySelector('#ms-pin').value, pout = body.querySelector('#ms-pout').value
+            if (pin !== '' || pout !== '') m.cost = { ...(m.cost || {}), input: Number(pin || 0), output: Number(pout || 0) }
+            m.reasoning = body.querySelector('#ms-reasoning').checked
+            m.free = body.querySelector('#ms-free').checked
+            m.tag = body.querySelector('#ms-tag').value.trim() || undefined
+            markDirty(); draw()
+            toast('模型参数已更新，点击底部「保存」持久化')
+            return undefined
+          },
+        })
     }
 
     function bindEvents() {
@@ -658,57 +902,7 @@ ${endpointRowsHtml()}
         })
       })
 
-      on('pe-btn-model-settings', () => {
-        const models = ed.p.models || []
-        if (!models.length) return toast('模型列表为空', 'error')
-        openModal({
-          title: '模型设置（上下文 / 推理 / 价格 / 分类标签）', okText: '应用到模型',
-          body: `
-            <div class="flex flex-col gap-3">
-              <div><label class="mb-1 block text-[12px] text-muted">选择要修改的模型</label><select id="ms-id" class="mp-select mono w-full">${models.map((m, i) => `<option value="${i}">${esc(m.id)}</option>`).join('')}</select></div>
-              <div class="grid grid-cols-2 gap-3">
-                <div><label class="mb-1 block text-[12px] text-muted">上下文窗口（如 200000 或 1m）</label><input id="ms-ctx" class="mp-input mono w-full" /></div>
-                <div><label class="mb-1 block text-[12px] text-muted">最大输出 tokens</label><input id="ms-out" type="number" class="mp-input mono w-full" /></div>
-              </div>
-              <div class="grid grid-cols-2 gap-3">
-                <div><label class="mb-1 block text-[12px] text-muted">输入价格 $/百万 tokens</label><input id="ms-pin" type="number" step="0.01" class="mp-input mono w-full" /></div>
-                <div><label class="mb-1 block text-[12px] text-muted">输出价格 $/百万 tokens</label><input id="ms-pout" type="number" step="0.01" class="mp-input mono w-full" /></div>
-              </div>
-              <div class="flex items-center gap-5">
-                <label class="flex items-center gap-2 text-[12.5px]"><input type="checkbox" id="ms-reasoning" class="pe-check" />支持推理 reasoning</label>
-                <label class="flex items-center gap-2 text-[12.5px]"><input type="checkbox" id="ms-free" class="pe-check" />套餐免费模型 free</label>
-              </div>
-              <div><label class="mb-1 block text-[12px] text-muted">自定义展示标签 tag（最多 16 字）</label><input id="ms-tag" class="mp-input w-full" maxlength="16" /></div>
-            </div>`,
-          onMount(body) {
-            const fill = () => {
-              const m = models[Number(body.querySelector('#ms-id').value)]
-              body.querySelector('#ms-ctx').value = m.limit?.context || ''
-              body.querySelector('#ms-out').value = m.limit?.output || ''
-              body.querySelector('#ms-pin').value = m.cost?.input ?? ''
-              body.querySelector('#ms-pout').value = m.cost?.output ?? ''
-              body.querySelector('#ms-reasoning').checked = Boolean(m.reasoning)
-              body.querySelector('#ms-free').checked = Boolean(m.free)
-              body.querySelector('#ms-tag').value = m.tag || ''
-            }
-            body.querySelector('#ms-id').onchange = fill
-            fill()
-          },
-          async onOk(body) {
-            const m = ed.p.models[Number(body.querySelector('#ms-id').value)]
-            const ctxVal = parseContextSize(body.querySelector('#ms-ctx').value) || undefined
-            m.limit = { ...(m.limit || {}), context: ctxVal, output: Number(body.querySelector('#ms-out').value || 0) || undefined }
-            const pin = body.querySelector('#ms-pin').value, pout = body.querySelector('#ms-pout').value
-            if (pin !== '' || pout !== '') m.cost = { ...(m.cost || {}), input: Number(pin || 0), output: Number(pout || 0) }
-            m.reasoning = body.querySelector('#ms-reasoning').checked
-            m.free = body.querySelector('#ms-free').checked
-            m.tag = body.querySelector('#ms-tag').value.trim() || undefined
-            markDirty(); draw()
-            toast('模型参数已更新，点击底部「保存」持久化')
-            return undefined
-          },
-        })
-      })
+      on('pe-btn-model-settings', () => openModelSettings(undefined))
 
       on('pe-btn-test-endpoint', async (e) => {
         const btn = e.currentTarget; btn.disabled = true; btn.textContent = '测试中…'

@@ -508,6 +508,57 @@ pre,
   }
 
 
+  /* model chip right-click menu (aligned with magpie .pop.row-menu) */
+  .mp-row-menu {
+    position: fixed;
+    z-index: 60;
+    min-width: 188px;
+    max-width: min(340px, calc(100vw - 16px));
+    max-height: none;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: 11px;
+    background: var(--pop-bg);
+    -webkit-backdrop-filter: blur(24px);
+    backdrop-filter: blur(24px);
+    box-shadow: var(--shadow);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+    animation: mpRowMenuIn 0.14s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  @keyframes mpRowMenuIn {
+    from { opacity: 0; transform: translateY(-4px) scale(0.97); }
+  }
+  .mp-row-menu .rm-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    height: 28px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 7px;
+    background: none;
+    color: var(--fg);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: left;
+    cursor: default;
+    outline: none;
+  }
+  .mp-row-menu .rm-item svg { flex: none; color: var(--muted); }
+  .mp-row-menu .rm-item:not(:disabled):is(:hover, :focus) { background: var(--pill); }
+  .mp-row-menu .rm-item:disabled, .mp-row-menu .rm-item:disabled svg { color: var(--faint); opacity: 0.65; }
+  .mp-row-menu .rm-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mp-row-menu .rm-key { margin-left: 14px; font-size: 11px; color: var(--faint); }
+  .mp-row-menu .rm-item.has-why { height: auto; max-width: 280px; padding: 6px 8px; align-items: flex-start; }
+  .mp-row-menu .rm-item.has-why svg { margin-top: 2px; }
+  .mp-row-menu .rm-why { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.4; color: var(--muted); white-space: normal; }
+  .mp-row-menu .rm-sep { height: 1px; margin: 3px 6px; background: var(--line-2); }
+
   .lobe-icon { display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--fg); line-height: 1; }
   .lobe-icon svg { width: 100%; height: 100%; display: block; }
   .brand-tile { display: inline-flex; align-items: center; justify-content: center; flex: none; background: var(--card); border: .5px solid var(--line); border-radius: 9px; box-shadow: 0 1px 2px rgba(20,22,30,.04); padding: 5px; }
