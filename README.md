@@ -12,6 +12,7 @@
 | **用量 (Usage)** | 对齐 magpie Usage 页（概览与额度 / 调用记录双页签 + 今天/近 7 天/近 30 天周期切换 + 隐藏账号截图打码）：顶部**额度 Allowances 卡片墙**实时运行插件 `auth.usage` 钩子展示套餐进度条、余额钱包、重置倒计时、`aside` 不计路由标记、`marker` 标记线、套餐到期与错误/重新登录提示，并支持卡片 `auth.action` 按钮操作与一键全部签到；API Key 供应商卡片显示本地周期 Token/调用/花费及可选 `balanceUrl` 余额和 `tokenBudget` 预算；下方有汇总卡片和按供应商/模型/网关密钥的花费分布图。D1 持久化每次调用的 Token、成本、耗时、TTFT 与状态 |
 | **脱敏 (Redaction)** | 发送上游前将密钥（`sk-*`、GitHub token、AWS AK、JWT、私钥、密码字段等）及个人敏感信息（邮箱、手机号、IP、身份证、银行卡）替换为确定性占位符 `{{KIND_xxxxxxxx}}`；非流式与流式响应自动还原（支持跨 chunk 占位符）；支持自定义敏感词、白名单与自定义正则规则，可按网关密钥强制开启 |
 | **管理 (Management)** | 内置 Web 控制台 `GET /admin`（采用 **Hono JSX + Tailwind CSS** 构建，样式在构建期内联、零外部 CDN 依赖，视觉与交互对齐 magpie 桌面端：Mac 风格分组侧栏、浅/深/跟随系统主题、药丸分段开关、macOS 拨动开关、浮层弹窗与 toast 通知；覆盖概览、供应商、路由组、网关密钥、用量、脱敏、插件、MCP 工具、每日签到）与完整 REST API（`/api/*`，Bearer `ADMIN_TOKEN` 保护） |
+| **缓存 (Cache)** | 管理控制台读接口双层短时缓存：Hono 中间件对 `GET /api/*` 与 `/v1/models*` 按路径 TTL（预设 5 分钟、group-meta 2 分钟、用量 6 秒、概览/供应商 5 秒等，按 Authorization 哈希隔离，任意写请求前后清空）缓存 200 响应并附带 `x-petrel-cache` 命中头；浏览器端 `api()` 同样做 GET 缓存与并发去重，写操作或切换令牌立即失效；顶栏「刷新」与用量页「刷新额度」等强制绕过缓存（`Cache-Control: no-cache`）取最新数据 |
 | **插件 (Plugins)** | 构建期将 `plugins/` 目录与 `plugins/plugins.json` 中的插件静态打包进 Worker bundle，支持供应商插件（`config` / `auth.loader` / `auth.usage` / `auth.refresh` / `provider.models` / `chat.headers`）、网关中间件（`onRequest` / `onAccount` / `onProvider` / `onEvent` / `onResponse`）、异步请求钩子（`*.hooks`）以及路由策略与 `onUsage`、插件 `tool` 工具经 MCP（HTTP/SSE）暴露、`auth.checkin` 每日自动签到 |
 
 ## ChatGPT / Claude 订阅 OAuth 登录

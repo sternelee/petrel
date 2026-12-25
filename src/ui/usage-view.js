@@ -1,6 +1,8 @@
 /* petrel Usage view — aligned with magpie's Usage Overview (Allowances + stats + spend breakdown) and Requests tabs */
 window.petrelCreateUsageView = function createUsageView(ctx) {
   const { api, toast, esc, openModal, confirmBox, go, state, openEditor } = ctx
+  const refresh = ctx.refresh || (() => {})
+  const rerender = (fresh) => { if (fresh) refresh(); return render() }
   const $ = (s, r = document) => r.querySelector(s)
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s))
 
@@ -113,17 +115,18 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
     </div>`
   }
 
-  function bindUsageHead(rerender) {
-    $$('[data-uview]').forEach((b) => { b.onclick = () => { state.usageView = b.dataset.uview; rerender() } })
-    $$('[data-uperiod]').forEach((b) => { b.onclick = () => { state.usagePeriod = b.dataset.uperiod; rerender() } })
+  function bindUsageHead(rerenderFn) {
+    const rr = rerenderFn || rerender
+    $$('[data-uview]').forEach((b) => { b.onclick = () => { state.usageView = b.dataset.uview; rr() } })
+    $$('[data-uperiod]').forEach((b) => { b.onclick = () => { state.usagePeriod = b.dataset.uperiod; rr() } })
     const maskBtn = $('#us-mask')
     if (maskBtn) maskBtn.onclick = () => {
       state.maskAccounts = !state.maskAccounts
       try { localStorage.setItem('petrel_mask_accounts', state.maskAccounts ? '1' : '0') } catch {}
-      rerender()
+      rr()
     }
     const reloadBtn = $('#us-reload')
-    if (reloadBtn) reloadBtn.onclick = () => rerender()
+    if (reloadBtn) reloadBtn.onclick = () => rr(true)
   }
 
   async function render() {
@@ -153,7 +156,7 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
             </tr>`).join('') || '<tr><td colspan="8" class="py-12 text-center text-muted">该周期内暂无请求记录</td></tr>'}</tbody>
           </table></div>
         </div>`
-      bindUsageHead(render)
+      bindUsageHead(rerender)
       return
     }
 
@@ -265,11 +268,11 @@ window.petrelCreateUsageView = function createUsageView(ctx) {
           </div>`).join('')}</div>` : '<p class="m-0 text-[12.5px] text-muted">该周期内还没有网关调用记录，分组花费统计将在产生流量后显示。</p>'}
       </div>`
 
-    bindUsageHead(render)
+    bindUsageHead(rerender)
     $('#us-go-providers')?.addEventListener('click', () => { state.addingProvider = true; go('providers') })
     $('#us-refresh-quotas')?.addEventListener('click', async (e) => {
       const b = e.currentTarget; b.disabled = true; b.textContent = '刷新中…'
-      await render()
+      try { await rerender(true) } finally { if (b.isConnected) { b.disabled = false; b.textContent = '刷新额度' } }
     })
     $('#us-checkin-all')?.addEventListener('click', async (e) => {
       const b = e.currentTarget; b.disabled = true; b.textContent = '签到中…'

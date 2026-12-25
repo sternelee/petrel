@@ -48,26 +48,92 @@
     );
   }
 
+  // Short-lived client-side GET cache + in-flight de-duplication: switching views reuses fresh
+  // responses instead of re-fetching; every mutation clears the cache (and the server cache).
+  const apiCache = new Map();
+  const apiInflight = new Map();
+  let apiEpoch = 0;
+  let modelCatalogCache = null;
+  let forceFreshUntil = 0;
+  function apiCacheTtl(path) {
+    const p = String(path || "").split("?")[0];
+    if (p === "/providers/presets") return 300000;
+    if (p === "/group-meta") return 120000;
+    if (p === "/redact") return 30000;
+    if (p === "/oauth/presets") return 30000;
+    if (p === "/allowances" || p === "/plugins/quotas") return 20000;
+    if (p === "/checkin") return 15000;
+    if (p === "/plugins" || p === "/mcp-tools") return 10000;
+    if (p === "/usage" || p.startsWith("/usage/")) return 5000;
+    if (p === "/overview" || p === "/providers" || p === "/groups" || p === "/gateway-keys" || p.startsWith("/providers/") || p.startsWith("/routing/preview")) return 5000;
+    return 0;
+  }
+  function clearApiCache() {
+    apiCache.clear();
+    apiInflight.clear();
+    apiEpoch++;
+    modelCatalogCache = null;
+  }
+  // Force the next reads (≈1.5s window) to bypass both the client cache and the server cache.
+  function requestFreshView() {
+    clearApiCache();
+    forceFreshUntil = Date.now() + 1500;
+  }
+
   async function api(path, opts = {}) {
-    const res = await fetch("/api" + path, {
-      ...opts,
-      headers: {
-        "content-type": "application/json",
-        authorization: "Bearer " + token,
-        ...(opts.headers || {}),
-      },
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = data?.error?.message || "HTTP " + res.status;
-      if (res.status === 401)
-        setTimeout(
-          () => openPrefs("管理令牌无效或缺失，请输入正确的 ADMIN_TOKEN。"),
-          50,
-        );
-      throw new Error(msg);
+    const method = String(opts.method || "GET").toUpperCase();
+    const headers = {
+      "content-type": "application/json",
+      authorization: "Bearer " + token,
+      ...(opts.headers || {}),
+    };
+    if (method !== "GET") {
+      clearApiCache();
+      try {
+        const res = await fetch("/api" + path, { ...opts, headers });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          const msg = data?.error?.message || "HTTP " + res.status;
+          if (res.status === 401)
+            setTimeout(() => openPrefs("管理令牌无效或缺失，请输入正确的 ADMIN_TOKEN。"), 50);
+          throw new Error(msg);
+        }
+        return data;
+      } finally {
+        clearApiCache();
+      }
     }
-    return data;
+    const cc = String(headers["cache-control"] || "").toLowerCase();
+    const fresh = opts.fresh === true || opts.noCache === true || cc.includes("no-cache") || cc.includes("no-store") || Date.now() < forceFreshUntil;
+    if (fresh) headers["cache-control"] = "no-cache";
+    const ttl = apiCacheTtl(path);
+    if (!fresh && ttl > 0) {
+      const hit = apiCache.get(path);
+      if (hit && Date.now() - hit.at < ttl) return hit.data;
+    }
+    if (apiInflight.has(path)) return apiInflight.get(path);
+    const epoch = apiEpoch;
+    const p = (async () => {
+      const res = await fetch("/api" + path, { ...opts, headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg = data?.error?.message || "HTTP " + res.status;
+        if (res.status === 401)
+          setTimeout(
+            () => openPrefs("管理令牌无效或缺失，请输入正确的 ADMIN_TOKEN。"),
+            50,
+          );
+        throw new Error(msg);
+      }
+      if (ttl > 0 && epoch === apiEpoch) apiCache.set(path, { at: Date.now(), data });
+      return data;
+    })();
+    apiInflight.set(path, p);
+    try {
+      return await p;
+    } finally {
+      if (apiInflight.get(path) === p) apiInflight.delete(path);
+    }
   }
 
   function toast(message, kind = "ok") {
@@ -790,9 +856,12 @@ export ANTHROPIC_API_KEY="petrel"</pre>
   }
 
   async function fetchModelCatalog() {
+    if (modelCatalogCache && Date.now() - modelCatalogCache.at < 10000) return modelCatalogCache.data;
     const r = await fetch('/v1/models', { headers: { authorization: 'Bearer ' + token } });
     const j = await r.json().catch(() => ({ data: [] }));
-    return (j.data || []).filter((m) => m.object === 'model');
+    const data = (j.data || []).filter((m) => m.object === 'model');
+    modelCatalogCache = { at: Date.now(), data };
+    return data;
   }
 
   async function renderGroups() {
@@ -1294,7 +1363,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
   async function renderUsage() {
     if (!state.maskAccounts) state.maskAccounts = localStorage.getItem('petrel_mask_accounts') === '1';
     if (!window.petrelUsageView) {
-      window.petrelUsageView = window.petrelCreateUsageView({ api, toast, esc, openModal, confirmBox, go, state, openEditor: (pid) => openEditorModal(pid) });
+      window.petrelUsageView = window.petrelCreateUsageView({ api, toast, esc, openModal, confirmBox, go, state, openEditor: (pid) => openEditorModal(pid), refresh: requestFreshView });
     }
     return window.petrelUsageView.render();
   }
@@ -1857,6 +1926,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
       if (!r.ok) throw new Error("HTTP " + r.status + "（令牌验证失败）");
       token = t;
       localStorage.setItem("petrel_admin_token", token);
+      clearApiCache();
       closePrefs();
       toast("连接成功，令牌已保存");
       loadView(current);
@@ -1869,7 +1939,7 @@ export ANTHROPIC_API_KEY="petrel"</pre>
   );
   applyThemeOpt(localStorage.getItem("petrel_theme") || "system");
 
-  $("#btn-refresh").onclick = () => loadView(current);
+  $("#btn-refresh").onclick = () => { requestFreshView(); loadView(current); };
   $("#btn-back").onclick = () => {
     navHistory.pop();
     const prev = navHistory.pop() || "overview";

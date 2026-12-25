@@ -24,6 +24,7 @@ import { fingerprintSync, matchPattern } from "./gateway/router";
 import { PROVIDER_PRESETS } from "./providers-presets";
 import { classifyModel, isFreeModel, modelKindMeta, modelKindOf } from "./models/catalog";
 import { modelServesMediaKind } from "./models/openrouter-media";
+import { apiCacheMiddleware } from "./cache";
 import type { Protocol } from "./types";
 
 type AnyObj = Record<string, any>;
@@ -92,6 +93,8 @@ app.use(
   }),
 );
 app.route("/mcp", mcpApp);
+// Short-lived server-side cache for read-only GET routes (cuts view-switch latency; mutations clear it)
+app.use("/api/*", apiCacheMiddleware);
 app.route("/api", adminApp);
 
 async function parseJson(c: any): Promise<AnyObj | Response> {
@@ -235,6 +238,8 @@ async function requireGateway(c: any) {
 }
 
 // Model list
+app.use("/v1/models", apiCacheMiddleware);
+app.use("/v1/models/*", apiCacheMiddleware);
 app.get("/v1/models", async (c) => {
   let gwAuth;
   try {
