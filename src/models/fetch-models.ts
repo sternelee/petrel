@@ -2,6 +2,7 @@ import { fetchSubscriptionModels } from './subscription-oauth'
 import { listKeys, listProviders, upsertProvider } from '../db/store'
 import type { ProviderRow } from '../types'
 import { enrichModels, parseModelsResponse } from './catalog'
+import { isMiniMaxProvider, mergeMiniMaxMediaModels } from './minimax-media'
 import { getFreshPluginAuth, getPluginRuntime } from '../plugins/runtime'
 import { invalidatePluginModelsCache } from '../gateway/router'
 
@@ -77,6 +78,7 @@ export async function fetchModelsForProvider(db: D1Database, p: ProviderRow, opt
   const onlyPrefix = String(p.options?.only || '')
   let parsed = parseModelsResponse(p.kind, data, base)
   if (onlyPrefix) parsed = parsed.filter((m) => m.id.startsWith(onlyPrefix))
+  if (isMiniMaxProvider(p)) parsed = mergeMiniMaxMediaModels(parsed)
   if (!parsed.length) throw new Error(`已从 ${url} 获取响应，但未解析到可用模型`)
 
   const byId = new Map(p.models.map((m) => [m.id, m]))

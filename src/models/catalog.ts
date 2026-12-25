@@ -43,7 +43,7 @@ export type ModelKind = '' | 'image' | 'video' | 'speech' | 'transcription' | 'e
 export const MODEL_KINDS: { value: ModelKind; label: string; en: string; tag: string; endpoint?: string }[] = [
   { value: '', label: '对话模型（自动）', en: 'Chat', tag: '', endpoint: '' },
   { value: 'image', label: '图像模型', en: 'Image model', tag: 'image', endpoint: '/v1/images/generations' },
-  { value: 'video', label: '视频模型', en: 'Video model', tag: 'video', endpoint: '' },
+  { value: 'video', label: '视频模型', en: 'Video model', tag: 'video', endpoint: '/v1/videos' },
   { value: 'speech', label: '语音合成', en: 'Speech model', tag: 'speech', endpoint: '/v1/audio/speech' },
   { value: 'transcription', label: '语音转文字', en: 'Transcription model', tag: 'transcription', endpoint: '/v1/audio/transcriptions' },
   { value: 'embedding', label: '嵌入模型', en: 'Embedding model', tag: 'embedding', endpoint: '/v1/embeddings' },

@@ -3,13 +3,13 @@ if (typeof globalThis.structuredClone !== 'function') { globalThis.structuredClo
 window.createProviderEditor = function createProviderEditor(ctx) {
   const { api, toast, esc, openModal, confirmBox, copyText, providerTile } = ctx
 
-  const CATS = ['全部', '推理', '多模态', '代码', '免费']
+  const CATS = ['全部', '推理', '多模态', '代码', '免费', '图像', '视频', '语音', '嵌入']
 
   // Model kinds (media / retrieval models) — mirrors server catalog MODEL_KINDS / magpie kindAct
   const KINDS = [
     { value: '', label: '对话模型（自动）', en: 'Chat', tag: '', endpoint: '' },
     { value: 'image', label: '图像模型', en: 'Image model', tag: 'image', endpoint: '/v1/images/generations' },
-    { value: 'video', label: '视频模型', en: 'Video model', tag: 'video', endpoint: '' },
+    { value: 'video', label: '视频模型', en: 'Video model', tag: 'video', endpoint: '/v1/videos' },
     { value: 'speech', label: '语音合成', en: 'Speech model', tag: 'speech', endpoint: '/v1/audio/speech' },
     { value: 'transcription', label: '语音转文字', en: 'Transcription model', tag: 'transcription', endpoint: '/v1/audio/transcriptions' },
     { value: 'embedding', label: '嵌入模型', en: 'Embedding model', tag: 'embedding', endpoint: '/v1/embeddings' },
@@ -624,7 +624,13 @@ ${endpointRowsHtml()}
       }
       if (ed.catFilter !== '全部') {
         const c = ed.catFilter
-        base = base.filter((m) => c === '免费' ? (m.free || (m.categories || []).includes('免费')) : (m.categories || []).includes(c))
+        const kindForCat = { '图像': 'image', '视频': 'video', '语音': ['speech', 'transcription'], '嵌入': 'embedding', '重排': 'rerank' }[c]
+        base = base.filter((m) => {
+          if (c === '免费') return isFreeModelClient(m) || (m.categories || []).includes('免费')
+          const k = kindOfModel(m)
+          if (kindForCat && (Array.isArray(kindForCat) ? kindForCat.includes(k) : k === kindForCat)) return true
+          return (m.categories || []).includes(c)
+        })
       }
       if (ed.famFilter) base = base.filter((m) => (m.family || 'other') === ed.famFilter)
       if (ed.kindFilter) base = base.filter((m) => ed.kindFilter === '__chat' ? kindOfModel(m) === '' : kindOfModel(m) === ed.kindFilter)

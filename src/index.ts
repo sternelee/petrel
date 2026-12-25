@@ -10,7 +10,7 @@ import {
   handleGatewayRequest,
 } from "./gateway/executor";
 import { effectiveProviders } from "./gateway/router";
-import { handleMediaRequest } from "./gateway/media";
+import { handleMediaRequest, handleVideoRequest } from "./gateway/media";
 import { MEDIA_ENDPOINTS } from "./models/media-endpoints";
 import { getPluginRuntime, collectPluginQuotas } from "./plugins/runtime";
 import {
@@ -62,6 +62,9 @@ app.get("/", (c) =>
       "/v1/audio/translations",
       "/v1/audio/speech",
       "/v1/rerank",
+      "/v1/videos",
+      "/v1/videos/:id",
+      "/v1/videos/:id/content",
       "/v1/models",
       "/admin",
     ],
@@ -188,6 +191,24 @@ for (const ep of MEDIA_ENDPOINTS) {
   app.post("/v1" + ep.publicPath, mediaHandler);
   app.post(ep.publicPath, mediaHandler);
 }
+const videoHandler = async (c: any) => {
+  const raw = new Uint8Array(await c.req.arrayBuffer());
+  let executionCtx: any;
+  try { executionCtx = c.executionCtx } catch {}
+  return handleVideoRequest({
+    env: c.env,
+    method: c.req.method,
+    path: c.req.path,
+    headers: c.req.raw.headers,
+    url: new URL(c.req.url),
+    rawBody: raw,
+    contentType: c.req.header("content-type") || "",
+    executionCtx,
+  });
+};
+app.post("/v1/videos", videoHandler);
+app.get("/v1/videos/:id/content", videoHandler);
+app.get("/v1/videos/:id", videoHandler);
 app.post("/v1beta/models/*", handleGemini);
 app.post("/v1/models/*", (c) => {
   // Only route Gemini model paths with :action here; OpenAI model detail is GET.
@@ -230,8 +251,10 @@ app.get("/v1/models", async (c) => {
   const { all } = await effectiveProviders(db, rt);
   const allowed = gwAuth.gatewayKey?.models || [];
   const kindQuery = (c.req.query("kind") || "").trim().toLowerCase();
+  const listAll = kindQuery === "all";
   const wantKind = kindQuery && kindQuery !== "all" && kindQuery !== "chat" ? kindQuery : undefined;
-  const chatOnly = kindQuery === "chat";
+  // magpie lists chat models by default; media models (image/video/speech/transcription/embedding/rerank) via ?kind=…
+  const chatOnly = !listAll && !wantKind;
   const data: AnyObj[] = [];
   const groups = await listGroups(db);
   const unlistedByGroup = new Set<string>();
@@ -250,7 +273,7 @@ app.get("/v1/models", async (c) => {
       data.push(modelRow(id, m.name || m.id, m, p.id));
     }
   }
-  for (const g of wantKind || chatOnly ? [] : groups) {
+  for (const g of wantKind ? [] : groups) {
     if (!g.enabled) continue;
     const listed = String(g.options?.listedAs || '').trim();
     data.push({

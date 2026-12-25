@@ -1,6 +1,7 @@
 import { listGroups, listKeys, listProviders } from '../db/store'
 import type { GroupRow, KeyRow, ModelInfo, ProviderRow } from '../types'
 import { pluginModelsForAccount, type PluginRuntime } from '../plugins/runtime'
+import { isMiniMaxProvider, mergeMiniMaxMediaModels } from '../models/minimax-media'
 import {
   normalizeRouting,
   orderGroupSeats,
@@ -60,6 +61,15 @@ export async function effectiveProviders(db: D1Database, rt: PluginRuntime): Pro
   const modelsByProvider = new Map<string, ModelInfo[]>()
 
   for (const p of dbProviders) {
+    if (isMiniMaxProvider(p)) {
+      const withMedia = mergeMiniMaxMediaModels(p.models)
+      if (withMedia !== p.models) {
+        const idx = all.findIndex((x) => x.id === p.id)
+        if (idx >= 0) all[idx] = { ...all[idx], models: withMedia }
+        modelsByProvider.set(p.id, withMedia)
+        continue
+      }
+    }
     const merged = new Map(p.models.map((m) => [m.id, m]))
     modelsByProvider.set(p.id, p.models)
     void merged

@@ -40,6 +40,7 @@ import {
   ensureSubscriptionAuth,
 } from "../models/subscription-oauth";
 import { hashSessionSeed, matchPattern, noteDrainSuccess, recordSeatMetrics, rememberAffinity, resolveCandidates, type Seat } from "./router";
+import { modelKindOf } from "../models/catalog";
 import {
   getPluginRuntime,
   makeMiddlewareCtx,
@@ -306,6 +307,8 @@ export async function handleGatewayRequest(
       kv,
       sessionSeed,
     });
+    // Media/retrieval models (image, video, speech, transcription, embedding, rerank) are not chat models.
+    resolved.seats = resolved.seats.filter((s) => modelKindOf(s.model) === '');
     if (resolved.affinityMissing) {
       const msg = 'The account bound to this conversation is no longer available and group affinity is Strict with noReroute; please start a new conversation.';
       await recordUsage(db, opts, gwAuth, requestedModel, '', '', null, 0, 0, 0, 0, startTime, startTime, 409, 'group_no_reroute', false, stream);
@@ -371,7 +374,7 @@ export async function handleGatewayRequest(
     while (true) {
       const roundSeats = patienceRound === 0
         ? resolved.seats
-        : (await resolveCandidates(db, rt, requestedModel, { pin, allowedModels: gwAuth.gatewayKey?.models, estTokens, hasImages, includeResting: true, noAffinity: true })).seats;
+        : (await resolveCandidates(db, rt, requestedModel, { pin, allowedModels: gwAuth.gatewayKey?.models, estTokens, hasImages, includeResting: true, noAffinity: true })).seats.filter((s) => modelKindOf(s.model) === '');
       if (!roundSeats.length) break;
       for (const seat of roundSeats) {
       // onAccount middleware (can skip an account)
