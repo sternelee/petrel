@@ -3,6 +3,7 @@ import { listKeys, listProviders, upsertProvider } from '../db/store'
 import type { ProviderRow } from '../types'
 import { enrichModels, parseModelsResponse } from './catalog'
 import { isMiniMaxProvider, mergeMiniMaxMediaModels } from './minimax-media'
+import { OPENROUTER_IMAGES_MODELS_URL, isOpenRouterProvider, parseOpenRouterImageModels } from './openrouter-media'
 import { getFreshPluginAuth, getPluginRuntime } from '../plugins/runtime'
 import { invalidatePluginModelsCache } from '../gateway/router'
 
@@ -77,6 +78,21 @@ export async function fetchModelsForProvider(db: D1Database, p: ProviderRow, opt
   const data = await res.json().catch(() => null)
   const onlyPrefix = String(p.options?.only || '')
   let parsed = parseModelsResponse(p.kind, data, base)
+  if (isOpenRouterProvider(p)) {
+    // OpenRouter's /models lists only text-answering models; fetch its image models separately (magpie PublicCatalogs)
+    try {
+      const ir = await fetch(OPENROUTER_IMAGES_MODELS_URL, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+      if (ir.ok) {
+        const imgModels = parseOpenRouterImageModels(await ir.json().catch(() => null))
+        const have = new Set(parsed.map((m) => m.id))
+        for (const im of imgModels) {
+          if (have.has(im.id)) continue
+          have.add(im.id)
+          parsed.push(im)
+        }
+      }
+    } catch {}
+  }
   if (onlyPrefix) parsed = parsed.filter((m) => m.id.startsWith(onlyPrefix))
   if (isMiniMaxProvider(p)) parsed = mergeMiniMaxMediaModels(parsed)
   if (!parsed.length) throw new Error(`已从 ${url} 获取响应，但未解析到可用模型`)

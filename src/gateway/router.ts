@@ -262,7 +262,17 @@ export async function resolveCandidates(db: D1Database, rt: PluginRuntime, reque
         const m = p.models.find((mm) => mm.id === mid || (mm as any).key === mid)
         if (m && !m.disabled) pushPair(p, { ...m, id: mid }, rootMemberRef || ref)
         else trace.push(`visitRef: provider=${p.id} modelFound=${Boolean(m)} disabled=${Boolean(m?.disabled)} (models len=${p.models.length})`)
-      } else trace.push(`visitRef: provider '${pid}' not found among ${providers.length} providers`)
+        return
+      }
+      // Bare model id that itself contains '/' (e.g. OpenRouter's "black-forest-labs/flux-3-1-image"):
+      // no provider matched the first segment, so search that exact model id across providers.
+      let foundBare = false
+      for (const p2 of providers) {
+        if (!p2.enabled) continue
+        const m2 = p2.models.find((mm) => mm.id === ref && !mm.disabled)
+        if (m2) { pushPair(p2, { ...m2, id: ref }, rootMemberRef || `${p2.id}/${m2.id}`); foundBare = true }
+      }
+      if (!foundBare) trace.push(`visitRef: provider '${pid}' not found among ${providers.length} providers`)
       return
     }
     for (const p of providers) {

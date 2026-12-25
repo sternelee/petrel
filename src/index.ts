@@ -23,6 +23,7 @@ import {
 import { fingerprintSync, matchPattern } from "./gateway/router";
 import { PROVIDER_PRESETS } from "./providers-presets";
 import { classifyModel, isFreeModel, modelKindMeta, modelKindOf } from "./models/catalog";
+import { modelServesMediaKind } from "./models/openrouter-media";
 import type { Protocol } from "./types";
 
 type AnyObj = Record<string, any>;
@@ -268,7 +269,11 @@ app.get("/v1/models", async (c) => {
       if (allowed.length && !allowed.some((pat) => matchPattern(pat, id)))
         continue;
       const mk = modelKindOf(m);
-      if (wantKind && mk !== wantKind) continue;
+      if (wantKind) {
+        // image lists also include chat models that output images (e.g. OpenRouter gemini-*-image)
+        const ok = wantKind === "image" ? modelServesMediaKind(m, "image") : mk === wantKind;
+        if (!ok) continue;
+      }
       if (chatOnly && mk !== "") continue;
       data.push(modelRow(id, m.name || m.id, m, p.id));
     }

@@ -212,10 +212,16 @@ export function parseModelsResponse(kind: string, data: any, baseUrl = ''): Mode
       cost = { input: inPerM, output: outPerM }
     }
     const pricingPerM = m.pricing && m.pricing.input !== undefined ? { input: Number(m.pricing.input), output: Number(m.pricing.output || 0) } : undefined
+    // OpenRouter (and similar relays) expose architecture.input_modalities / output_modalities
+    const arch = m.architecture && typeof m.architecture === 'object' ? m.architecture : undefined
+    const inMods = Array.isArray(arch?.input_modalities) ? arch.input_modalities.map(String) : Array.isArray(m.input_modalities) ? m.input_modalities.map(String) : undefined
+    const outMods = Array.isArray(arch?.output_modalities) ? arch.output_modalities.map(String) : Array.isArray(m.output_modalities) ? m.output_modalities.map(String) : undefined
+    const modalities = inMods || outMods ? { ...(inMods ? { input: inMods } : {}), ...(outMods ? { output: outMods } : {}) } : undefined
     const item: ModelInfo = {
       id,
       name: m.display_name || m.name || id,
       limit: ctx || out ? { context: ctx, output: out } : undefined,
+      ...(modalities ? { modalities } : {}),
       ...(cost || pricingPerM ? { cost: cost || pricingPerM } : {}),
       ...({ fetched: true, ownedBy: m.owned_by || m.ownedBy } as AnyObj),
     }

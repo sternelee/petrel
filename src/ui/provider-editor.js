@@ -42,6 +42,14 @@ window.createProviderEditor = function createProviderEditor(ctx) {
     if (explicit && KIND_VALUES.includes(explicit)) return explicit
     return inferKindClient(m)
   }
+  function servesKindClient(m, kind) {
+    if (kindOfModel(m) === kind) return true
+    if (kind === 'image') {
+      const outs = m.modalities && m.modalities.output
+      if (Array.isArray(outs) && outs.includes('image')) return true
+    }
+    return false
+  }
   function isFreeModelClient(m) {
     if (Number(m.rate || 0) > 0) return false
     if (m.free || m.zero) return true
@@ -62,9 +70,15 @@ window.createProviderEditor = function createProviderEditor(ctx) {
   }
   function kindTagHtml(m) {
     const k = kindOfModel(m)
-    if (!k) return ''
-    const meta = kindMetaOf(k)
-    return `<span class="mp-chip-kind kind-${esc(k)}" title="模型类型：${esc(meta.label)}（右键可修改 · ${esc(meta.endpoint)}）">${esc(meta.tag)}</span>`
+    if (k) {
+      const meta = kindMetaOf(k)
+      return `<span class="mp-chip-kind kind-${esc(k)}" title="模型类型：${esc(meta.label)}（右键可修改 · ${esc(meta.endpoint)}）">${esc(meta.tag)}</span>`
+    }
+    const outs = m.modalities && m.modalities.output
+    if (Array.isArray(outs) && outs.includes('image')) {
+      return `<span class="mp-chip-kind kind-image" title="可输出图像（同时支持对话与图像端点 /v1/images/generations）">image</span>`
+    }
+    return ''
   }
 
   function parseContextSize(v) {
@@ -628,12 +642,17 @@ ${endpointRowsHtml()}
         base = base.filter((m) => {
           if (c === '免费') return isFreeModelClient(m) || (m.categories || []).includes('免费')
           const k = kindOfModel(m)
-          if (kindForCat && (Array.isArray(kindForCat) ? kindForCat.includes(k) : k === kindForCat)) return true
+          if (kindForCat) {
+            const ok = Array.isArray(kindForCat)
+              ? kindForCat.some((kk) => servesKindClient(m, kk))
+              : servesKindClient(m, kindForCat)
+            if (ok) return true
+          }
           return (m.categories || []).includes(c)
         })
       }
       if (ed.famFilter) base = base.filter((m) => (m.family || 'other') === ed.famFilter)
-      if (ed.kindFilter) base = base.filter((m) => ed.kindFilter === '__chat' ? kindOfModel(m) === '' : kindOfModel(m) === ed.kindFilter)
+      if (ed.kindFilter) base = base.filter((m) => ed.kindFilter === '__chat' ? kindOfModel(m) === '' : servesKindClient(m, ed.kindFilter))
       base = base.filter(matchesSearch)
       return base
     }
@@ -724,7 +743,7 @@ ${endpointRowsHtml()}
       if (!box) return
       const enabled = (ed.p.models || []).filter((m) => !m.disabled)
       const parts = KINDS.filter((k) => k.value).map((k) => {
-        const list = enabled.filter((m) => kindOfModel(m) === k.value).map((m) => m.id)
+        const list = enabled.filter((m) => servesKindClient(m, k.value)).map((m) => m.id)
         const shown = list.slice(0, 3).join('、') + (list.length > 3 ? ` 等 ${list.length} 个` : '')
         return list.length
           ? `<span title="${esc(k.label)}端点为 ${esc(k.endpoint)}"><b class="font-medium text-fg2">${esc(k.label)}</b>：<span class="mono">${esc(shown)}</span></span>`

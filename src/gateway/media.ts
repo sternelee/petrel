@@ -18,6 +18,7 @@ import { MEDIA_ENDPOINTS, findMediaEndpoint, type MediaEndpoint } from '../model
 export { MEDIA_ENDPOINTS, findMediaEndpoint, type MediaEndpoint }
 import { codexModelHeaders, ensureSubscriptionAuth, parseStoredSecret } from '../models/subscription-oauth'
 import { buildMiniMaxImageBody, buildMiniMaxVideoBody, convertMiniMaxImageResponse, isMiniMaxH3Image, isMiniMaxLegacyImage, isMiniMaxProvider, minimaxVideoHost } from '../models/minimax-media'
+import { buildOpenRouterImageBody, isOpenRouterProvider, modelServesMediaKind } from '../models/openrouter-media'
 
 type AnyObj = Record<string, any>
 
@@ -31,7 +32,7 @@ function jsonError(kind: string, status: number, message: string, type = 'invali
 
 /** Whether a model can serve the given media kind (explicit user mark, or inferred from id/modalities). */
 export function modelServesKind(m: ModelInfo, kind: Exclude<ModelKind, ''>): boolean {
-  return modelKindOf(m) === kind
+  return modelServesMediaKind(m, kind)
 }
 
 interface ParsedIncoming {
@@ -129,9 +130,60 @@ async function prepareAttempt(
   let contentType: string
   let finalUrl = url
   const minimax = isMiniMaxProvider(provider)
+  const openrouter = isOpenRouterProvider(provider)
 
-  // ---- MiniMax image models: legacy image-01/image-01-live use /v1/image_generation, H3 uses OpenAI-shaped /v1/images/* ----
-  if (ep.kind === 'image' && minimax) {
+  // ---- OpenRouter image models: dedicated /api/v1/images API with aspect_ratio/resolution/input_references ----
+  if (ep.kind === 'image' && openrouter) {
+    let j: AnyObj = {}
+    const imgs: string[] = []
+    if (ep.multipart) {
+      if (!incoming.form) return { skip: '无法解析 multipart/form-data 请求体' }
+      const form = incoming.form
+      j = {
+        prompt: String(form.get('prompt') || ''),
+        n: Number(form.get('n') || 1) || 1,
+        size: form.get('size') ? String(form.get('size')) : undefined,
+        quality: form.get('quality') ? String(form.get('quality')) : undefined,
+        background: form.get('background') ? String(form.get('background')) : undefined,
+        output_format: form.get('output_format') || form.get('format') ? String(form.get('output_format') || form.get('format')) : undefined,
+      }
+      const files = [...form.getAll('image'), ...form.getAll('image[]')].filter(Boolean)
+      for (const f of files) {
+        if (typeof f === 'string') imgs.push(f)
+        else if (f && typeof (f as any).arrayBuffer === 'function') {
+          const buf = new Uint8Array(await (f as any).arrayBuffer())
+          let bin = ''
+          for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i])
+          imgs.push(`data:${(f as any).type || 'image/png'};base64,${btoa(bin)}`)
+        }
+      }
+    } else {
+      j = incoming.json || {}
+      const rawImg = j.input_references || j.images || j.image
+      if (typeof rawImg === 'string') imgs.push(rawImg)
+      else if (Array.isArray(rawImg)) {
+        for (const x of rawImg) {
+          if (typeof x === 'string') imgs.push(x)
+          else if (x?.image_url?.url) imgs.push(String(x.image_url.url))
+          else if (x?.url) imgs.push(String(x.url))
+        }
+      }
+    }
+    const orBody = buildOpenRouterImageBody({
+      model: apiModel,
+      prompt: String(j.prompt || ''),
+      n: j.n,
+      size: j.size,
+      quality: j.quality,
+      background: j.background,
+      output_format: j.output_format,
+      format: j.format,
+      images: imgs,
+    })
+    finalUrl = base + '/images'
+    body = JSON.stringify(orBody)
+    contentType = 'application/json'
+  } else if (ep.kind === 'image' && minimax) {
     const isLegacy = isMiniMaxLegacyImage(apiModel) || isMiniMaxLegacyImage(seat.model.id)
     const h3 = isMiniMaxH3Image(apiModel) || isMiniMaxH3Image(seat.model.id)
     if (isLegacy && ep.multipart) {
