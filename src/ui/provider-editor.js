@@ -5,6 +5,68 @@ window.createProviderEditor = function createProviderEditor(ctx) {
 
   const CATS = ['全部', '推理', '多模态', '代码', '免费']
 
+  // Model kinds (media / retrieval models) — mirrors server catalog MODEL_KINDS / magpie kindAct
+  const KINDS = [
+    { value: '', label: '对话模型（自动）', en: 'Chat', tag: '', endpoint: '' },
+    { value: 'image', label: '图像模型', en: 'Image model', tag: 'image', endpoint: '/v1/images/generations' },
+    { value: 'video', label: '视频模型', en: 'Video model', tag: 'video', endpoint: '' },
+    { value: 'speech', label: '语音合成', en: 'Speech model', tag: 'speech', endpoint: '/v1/audio/speech' },
+    { value: 'transcription', label: '语音转文字', en: 'Transcription model', tag: 'transcription', endpoint: '/v1/audio/transcriptions' },
+    { value: 'embedding', label: '嵌入模型', en: 'Embedding model', tag: 'embedding', endpoint: '/v1/embeddings' },
+    { value: 'rerank', label: '重排模型', en: 'Rerank model', tag: 'rerank', endpoint: '/v1/rerank' },
+  ]
+  const KIND_VALUES = KINDS.map((k) => k.value)
+  const kindMetaOf = (kind) => KINDS.find((k) => k.value === (kind || '')) || KINDS[0]
+
+  function inferKindClient(m) {
+    const raw = String(m.id || '').toLowerCase()
+    const i = raw.lastIndexOf('/')
+    const id = i >= 0 ? raw.slice(i + 1) : raw
+    if (id.startsWith('gpt-live-') || id.startsWith('gpt-realtime-')) return ''
+    if (id.includes('rerank')) return 'rerank'
+    if (id.includes('embed') || id.startsWith('bge-') || id.startsWith('voyage-')) return 'embedding'
+    if (id.includes('whisper') || id.includes('transcribe') || (id.startsWith('mimo-') && (id.endsWith('-asr') || id.includes('-asr-')))) return 'transcription'
+    if (id.startsWith('tts-') || id.includes('-tts')) return 'speech'
+    if (id.includes('sora') || id.includes('seedance') || (/\b(video|t2v|i2v)\b/.test(id) && !/cogvideox/.test(id))) return 'video'
+    const outs = m.modalities && m.modalities.output
+    if (Array.isArray(outs) && outs.includes('image') && !outs.includes('text') && !id.includes('deep-research')) return 'image'
+    if (!(id.includes('deep-research') || id.endsWith('/auto'))) {
+      for (const w of ['gpt-image', 'chatgpt-image', 'dall-e', 'imagen', 'imagine', 'muse-image', 'qwen-image', 'wanx', 'wan2', 'seedream', 'cogview', 'flux', 'stable-diffusion', 'sdxl', 'kolors', 'hidream', 'sensenova-u1', 'hy-image', 'h3-image', 'z-image']) {
+        if (id.includes(w)) return 'image'
+      }
+    }
+    return ''
+  }
+  function kindOfModel(m) {
+    const explicit = typeof m.kind === 'string' ? m.kind.trim().toLowerCase() : ''
+    if (explicit && KIND_VALUES.includes(explicit)) return explicit
+    return inferKindClient(m)
+  }
+  function isFreeModelClient(m) {
+    if (Number(m.rate || 0) > 0) return false
+    if (m.free || m.zero) return true
+    const c = m.cost
+    if (c && c.input === 0 && c.output === 0) return true
+    return /(^|[-_/:])free($|[-_])/i.test(String(m.id || ''))
+  }
+  function rateTagHtml(m) {
+    const r = Number(m.rate || 0), w = Number(m.rateWas || 0)
+    if (!(r > 0) && !(w > r)) return ''
+    const times = (n) => (n < 0.001 ? '<0.001' : String(+n.toFixed(3))) + '×'
+    const label = r > 0 ? times(r) : ''
+    const was = w > r ? times(w) : ''
+    const title = r > 0
+      ? (was ? `每次请求消耗 ${label} 积分额度（优惠前 ${was}）` : `每次请求消耗 ${label} 积分额度`)
+      : `当前免费（优惠前 ${was}）`
+    return `<span class="mp-chip-rate" title="${esc(title)}">${was ? `<s>${esc(was)}</s>` : ''}${label ? `<span>${esc(label)}</span>` : ''}</span>`
+  }
+  function kindTagHtml(m) {
+    const k = kindOfModel(m)
+    if (!k) return ''
+    const meta = kindMetaOf(k)
+    return `<span class="mp-chip-kind kind-${esc(k)}" title="模型类型：${esc(meta.label)}（右键可修改 · ${esc(meta.endpoint)}）">${esc(meta.tag)}</span>`
+  }
+
   function parseContextSize(v) {
     const s = String(v || '').trim().toLowerCase()
     if (!s) return undefined
@@ -93,6 +155,7 @@ window.createProviderEditor = function createProviderEditor(ctx) {
       showRest: false,
       catFilter: '全部',
       famFilter: '',
+      kindFilter: '',
       searchQuery: '',
       planMode: p.options?.planMode || 'payg',
       dirty: isNew,
@@ -208,6 +271,7 @@ window.createProviderEditor = function createProviderEditor(ctx) {
     const ICON_GROUP = 'M2.5 2.5h4v4h-4zM9.5 2.5h4v4h-4zM2.5 9.5h4v4h-4zM11.5 9.5v4M9.5 11.5h4'
     const ICON_IMAGE = 'M2.5 3.5h11v9h-11zM2.5 10.5l3-3 2.5 2.5 2-2 3 3'
     const ICON_SLIDERS = 'M2.5 4.5h11M2.5 11.5h11M5.5 2.5v4M10.5 9.5v4'
+    const ICON_KIND = 'M2.5 3.5h4.5v4.5h-4.5zM9 3.5h4.5v4.5h-4.5zM2.5 9h4.5v4.5h-4.5zM11.25 9v4.5M9 11.25h4.5'
     const ICON_CHECK = 'M3 8.5l3.2 3L13 4.5'
     const ICON_X = 'M4 4l8 8M12 4l-8 8'
 
@@ -376,6 +440,11 @@ window.createProviderEditor = function createProviderEditor(ctx) {
                     <option value="">全部系列（${famSet.length}）</option>
                     ${famSet.map((f) => `<option value="${esc(f)}" ${ed.famFilter === f ? 'selected' : ''}>${esc(f)}</option>`).join('')}
                   </select>
+                  <select id="pe-kind-sel" class="mp-select" title="按模型类型筛选（图像 / 语音 / 嵌入等媒体模型）">
+                    <option value="" ${ed.kindFilter === '' ? 'selected' : ''}>全部类型</option>
+                    <option value="__chat" ${ed.kindFilter === '__chat' ? 'selected' : ''}>对话模型</option>
+                    ${KINDS.filter((k) => k.value).map((k) => `<option value="${esc(k.value)}" ${ed.kindFilter === k.value ? 'selected' : ''}>${esc(k.label)}（${esc(k.tag)}）</option>`).join('')}
+                  </select>
                 </div>
 
                 <div class="mt-2 flex flex-wrap items-center gap-1.5">
@@ -393,6 +462,7 @@ window.createProviderEditor = function createProviderEditor(ctx) {
                 <div id="pe-filter-hint" class="mt-1 text-[11px] text-muted"></div>
 
                 <div id="pe-chips-box" class="mt-2.5 flex flex-wrap items-center gap-2"></div>
+                <div id="pe-media-endpoints" class="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted"></div>
 
                 <div class="mt-3 flex items-center gap-2">
                   <input id="pe-pattern" class="mp-input mono flex-1" placeholder="例如 *glm* 或 re:..." />
@@ -557,6 +627,7 @@ ${endpointRowsHtml()}
         base = base.filter((m) => c === '免费' ? (m.free || (m.categories || []).includes('免费')) : (m.categories || []).includes(c))
       }
       if (ed.famFilter) base = base.filter((m) => (m.family || 'other') === ed.famFilter)
+      if (ed.kindFilter) base = base.filter((m) => ed.kindFilter === '__chat' ? kindOfModel(m) === '' : kindOfModel(m) === ed.kindFilter)
       base = base.filter(matchesSearch)
       return base
     }
@@ -572,8 +643,11 @@ ${endpointRowsHtml()}
         const idx = ed.p.models.indexOf(m)
         const on = !m.disabled
         const tag = ed.filterTab === 'used' && usageCounts[m.id] ? `${usageCounts[m.id]}次` : contextLabelOf(m.limit?.context)
-        const title = `系列: ${m.family || 'other'} · 分类: ${(m.categories || []).join('/') || '文本'}（点击${on ? '取消勾选' : '勾选'} · 右键：测试 / 复制 / 路由组 / 设置）`
-        return `<button type="button" class="mp-model-chip ${on ? 'on' : ''}" data-vi="${idx}" title="${esc(title)}">${on ? '✓ ' : ''}${window.brandIconHtml ? window.brandIconHtml(m.id, 14) : ""}<span>${esc(m.name || m.id)}</span>${tag ? `<span class="mp-chip-tag">${esc(tag)}</span>` : ''}</button>`
+        const kmeta = kindMetaOf(kindOfModel(m))
+        const kindNote = kmeta.value ? ` · 类型: ${kmeta.label}` : ''
+        const rateNote = Number(m.rate || 0) > 0 ? ` · 倍率: ${m.rate}×` : (Number(m.rateWas || 0) > 0 ? ` · 倍率: 优惠前 ${m.rateWas}×` : '')
+        const title = `系列: ${m.family || 'other'} · 分类: ${(m.categories || []).join('/') || '文本'}${kindNote}${rateNote}（点击${on ? '取消勾选' : '勾选'} · 右键：测试 / 类型 / 路由组 / 设置）`
+        return `<button type="button" class="mp-model-chip ${on ? 'on' : ''}" data-vi="${idx}" title="${esc(title)}">${on ? '✓ ' : ''}${window.brandIconHtml ? window.brandIconHtml(m.id, 14) : ""}<span>${esc(m.name || m.id)}</span>${isFreeModelClient(m) && kindOfModel(m) === '' ? '<span class="mp-chip-free" title="套餐免费模型">free</span>' : ''}${kindTagHtml(m)}${rateTagHtml(m)}${tag ? `<span class="mp-chip-tag">${esc(tag)}</span>` : ''}</button>`
       }
 
       let html = ''
@@ -627,7 +701,8 @@ ${endpointRowsHtml()}
               markDirty(); drawChips()
               toast(next ? `${model.id} 已标记为支持图片输入` : `${model.id} 已关闭图片输入`, 'info')
             } },
-            { name: '模型设置…', icon: ICON_SLIDERS, tip: '上下文窗口、推理、价格与标签', run: () => openModelSettings(idx) },
+            { name: `类型：${kindMetaOf(kindOfModel(model)).label}…`, icon: ICON_KIND, tip: '标记模型类型：图像 / 视频 / 语音 / 转写 / 嵌入 / 重排（对齐 magpie Makes…）', run: () => openKindPicker(model, idx) },
+            { name: '模型设置…', icon: ICON_SLIDERS, tip: '上下文窗口、推理、价格、积分倍率与标签', run: () => openModelSettings(idx) },
             { name: model.disabled ? '勾选此模型' : '取消勾选此模型', icon: model.disabled ? ICON_CHECK : ICON_X, sep: true, run: () => { model.disabled = !model.disabled; markDirty(); drawChips(); updateCountLabel() } },
           ]
           openRowMenu(btn, acts, { x: e.clientX, y: e.clientY })
@@ -635,6 +710,52 @@ ${endpointRowsHtml()}
       })
       const restBtn = document.getElementById('pe-show-rest')
       if (restBtn) restBtn.onclick = () => { ed.showRest = !ed.showRest; drawChips() }
+      renderMediaEndpointSummary()
+    }
+
+    function renderMediaEndpointSummary() {
+      const box = document.getElementById('pe-media-endpoints')
+      if (!box) return
+      const enabled = (ed.p.models || []).filter((m) => !m.disabled)
+      const parts = KINDS.filter((k) => k.value).map((k) => {
+        const list = enabled.filter((m) => kindOfModel(m) === k.value).map((m) => m.id)
+        const shown = list.slice(0, 3).join('、') + (list.length > 3 ? ` 等 ${list.length} 个` : '')
+        return list.length
+          ? `<span title="${esc(k.label)}端点为 ${esc(k.endpoint)}"><b class="font-medium text-fg2">${esc(k.label)}</b>：<span class="mono">${esc(shown)}</span></span>`
+          : `<span style="opacity:.55">${esc(k.label)}：未选择</span>`
+      })
+      box.innerHTML = `<span class="font-medium text-fg2">媒体端点</span>${parts.join('<span style="opacity:.35">·</span>')}`
+      box.title = '在模型右键菜单「类型」或「模型设置」中标记模型类型，标记并勾选后即可通过对应 /v1 端点直接调用（无需 provider/model 前缀）'
+    }
+
+    function openKindPicker(m, idx) {
+      const explicit = KIND_VALUES.includes(String(m.kind || '').trim().toLowerCase()) ? String(m.kind).trim().toLowerCase() : ''
+      const inferred = inferKindClient(m)
+      const cur = explicit || inferred
+      openModal({
+        title: `模型类型 — ${m.id}`, hideOk: true,
+        body: `<div class="flex flex-col gap-1.5">${KINDS.map((k) => {
+          const on = cur === k.value
+          const auto = !explicit && on && k.value !== ''
+          return `<button type="button" class="flex w-full items-center justify-between gap-3 rounded-[8px] px-3 py-2 text-left text-[12.5px] hover:bg-pill kind-pick" data-kind-value="${esc(k.value)}" style="border:.5px solid ${on ? 'var(--accent)' : 'var(--line-2)'};${on ? 'background:var(--accent-soft)' : ''}">
+            <span><b class="font-medium">${esc(k.label)}</b> <span class="text-muted">${esc(k.en)}</span>${k.endpoint ? `<span class="mono ml-1.5 text-[11px] text-muted">${esc(k.endpoint)}</span>` : ''}${auto ? '<span class="ml-1.5 text-[10.5px] text-muted">（自动识别）</span>' : ''}</span>
+            ${on ? '<span style="color:var(--accent)">✓</span>' : ''}
+          </button>`
+        }).join('')}</div><div class="mt-3 text-[11.5px] text-muted">对齐 magpie「Makes: …」：选择「对话模型（自动）」表示不显式标记，按模型 ID/模态自动推断。标记为媒体类型后，该模型会显示类型标签，并在对应端点（如 /v1/embeddings、/v1/images/generations、/v1/audio/transcriptions）上被选中；不要忘记点击底部「保存」。</div>`,
+        onMount(body) {
+          body.querySelectorAll('.kind-pick').forEach((b) => {
+            b.onclick = () => {
+              const v = b.dataset.kindValue || ''
+              if (v) m.kind = v
+              else delete m.kind
+              markDirty()
+              drawChips()
+              closeModal()
+              toast(v ? `已将 ${m.id} 标记为「${kindMetaOf(v).label}」` : `已恢复 ${m.id} 为自动类型`)
+            }
+          })
+        },
+      })
     }
 
     function showInlineErr(msg) {
@@ -712,6 +833,10 @@ ${endpointRowsHtml()}
                 <div><label class="mb-1 block text-[12px] text-muted">输入价格 $/百万 tokens</label><input id="ms-pin" type="number" step="0.01" class="mp-input mono w-full" /></div>
                 <div><label class="mb-1 block text-[12px] text-muted">输出价格 $/百万 tokens</label><input id="ms-pout" type="number" step="0.01" class="mp-input mono w-full" /></div>
               </div>
+              <div class="grid grid-cols-2 gap-3">
+                <div><label class="mb-1 block text-[12px] text-muted">模型类型（媒体模型 / 端点路由）</label><select id="ms-kind" class="mp-select w-full">${KINDS.map((k) => `<option value="${esc(k.value)}">${esc(k.label)}${k.endpoint ? ' · ' + esc(k.endpoint) : ''}</option>`).join('')}</select></div>
+                <div><label class="mb-1 block text-[12px] text-muted">积分倍率（如 4 = 4×，留空为无）</label><div class="flex items-center gap-1.5"><input id="ms-rate" type="number" step="0.001" min="0" class="mp-input mono w-full" placeholder="例如 1.6" /><span class="text-[11px] text-muted">原价</span><input id="ms-rate-was" type="number" step="0.001" min="0" class="mp-input mono w-[86px]" placeholder="划线价" /></div></div>
+              </div>
               <div class="flex items-center gap-5">
                 <label class="flex items-center gap-2 text-[12.5px]"><input type="checkbox" id="ms-reasoning" class="pe-check" />支持推理 reasoning</label>
                 <label class="flex items-center gap-2 text-[12.5px]"><input type="checkbox" id="ms-free" class="pe-check" />套餐免费模型 free</label>
@@ -725,6 +850,9 @@ ${endpointRowsHtml()}
               body.querySelector('#ms-out').value = m.limit?.output || ''
               body.querySelector('#ms-pin').value = m.cost?.input ?? ''
               body.querySelector('#ms-pout').value = m.cost?.output ?? ''
+              body.querySelector('#ms-kind').value = kindOfModel(m)
+              body.querySelector('#ms-rate').value = m.rate ?? ''
+              body.querySelector('#ms-rate-was').value = m.rateWas ?? ''
               body.querySelector('#ms-reasoning').checked = Boolean(m.reasoning)
               body.querySelector('#ms-free').checked = Boolean(m.free)
               body.querySelector('#ms-tag').value = m.tag || ''
@@ -739,6 +867,11 @@ ${endpointRowsHtml()}
             m.limit = { ...(m.limit || {}), context: ctxVal, output: Number(body.querySelector('#ms-out').value || 0) || undefined }
             const pin = body.querySelector('#ms-pin').value, pout = body.querySelector('#ms-pout').value
             if (pin !== '' || pout !== '') m.cost = { ...(m.cost || {}), input: Number(pin || 0), output: Number(pout || 0) }
+            const kindVal = body.querySelector('#ms-kind').value || ''
+            if (kindVal) m.kind = kindVal; else delete m.kind
+            const rateVal = body.querySelector('#ms-rate').value, rateWasVal = body.querySelector('#ms-rate-was').value
+            if (rateVal !== '' && Number(rateVal) > 0) m.rate = Number(rateVal); else delete m.rate
+            if (rateWasVal !== '' && Number(rateWasVal) > 0) m.rateWas = Number(rateWasVal); else delete m.rateWas
             m.reasoning = body.querySelector('#ms-reasoning').checked
             m.free = body.querySelector('#ms-free').checked
             m.tag = body.querySelector('#ms-tag').value.trim() || undefined
@@ -790,6 +923,7 @@ ${endpointRowsHtml()}
         drawChips()
       })
       document.getElementById('pe-fam-sel').onchange = (e) => { ed.famFilter = e.target.value; drawChips() }
+      const kindSel = document.getElementById('pe-kind-sel'); if (kindSel) kindSel.onchange = (e) => { ed.kindFilter = e.target.value; drawChips(); updateCountLabel() }
       document.querySelectorAll('[data-cat-f]').forEach((b) => b.onclick = () => {
         ed.catFilter = b.dataset.catF
         document.querySelectorAll('[data-cat-f]').forEach((x) => x.className = 'mp-badge' + (x.dataset.catF === ed.catFilter ? ' mp-badge-accent' : ''))

@@ -18,6 +18,16 @@ export interface ModelInfo {
   disabled?: boolean;
   free?: boolean;
   tag?: string;
+  /** Credits multiplier a request costs (e.g. Factory 4x, 1.6x); 0/undefined = not listed */
+  rate?: number;
+  /** Rate before a discount running now, shown struck through when greater than rate */
+  rateWas?: number;
+  /** What the model makes/serves: image | video | speech | transcription | embedding | rerank; empty = chat */
+  kind?: string;
+  /** Effective kind computed by classification (display only) */
+  effectiveKind?: string;
+  /** Native gateway endpoint paths advertised in /v1/models */
+  native_endpoints?: string[];
   provider?: { npm?: string; api?: string };
   [k: string]: unknown;
 }

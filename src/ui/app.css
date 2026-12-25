@@ -616,6 +616,61 @@ pre,
     color: var(--fg);
     box-shadow: 0 1px 2px rgba(79, 70, 229, 0.08);
   }
+  /* model chip tags: credits rate multiplier, kind, free — aligned with magpie .badge.rate / .mkind-tag / .badge.free */
+  .mp-chip-rate {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 5px;
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
+    background: var(--pill);
+    color: var(--muted);
+    box-shadow: inset 0 0 0 1px var(--line);
+    white-space: nowrap;
+  }
+  .mp-chip-rate s { font-weight: 500; opacity: 0.75; }
+  .mp-chip-kind {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 5px;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    background: var(--accent-soft);
+    color: var(--accent);
+    white-space: nowrap;
+  }
+  .mp-chip-kind.kind-image { background: #e8f1ff; color: #1d4ed8; }
+  .mp-chip-kind.kind-speech, .mp-chip-kind.kind-transcription { background: #fdf0e3; color: #b45309; }
+  .mp-chip-kind.kind-embedding, .mp-chip-kind.kind-rerank { background: #e9f7ef; color: #18794e; }
+  @media (prefers-color-scheme: dark) {
+    :root[data-theme='dark'] .mp-chip-kind.kind-image { background: #1e2a45; color: #93c5fd; }
+    :root[data-theme='dark'] .mp-chip-kind.kind-speech, :root[data-theme='dark'] .mp-chip-kind.kind-transcription { background: #3f3220; color: #f2b544; }
+    :root[data-theme='dark'] .mp-chip-kind.kind-embedding, :root[data-theme='dark'] .mp-chip-kind.kind-rerank { background: #1e3a2b; color: #6fd99b; }
+  }
+  .mp-chip-free {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 5px;
+    font-size: 9.5px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    background: var(--green-soft);
+    color: var(--green);
+    white-space: nowrap;
+  }
+
   .mp-chip-tag {
     display: inline-flex;
     align-items: center;

@@ -37,16 +37,93 @@ export function contextLabel(ctx?: number): string | undefined {
   return String(ctx)
 }
 
+// ---- model kinds (media / retrieval models) — aligned with magpie modelkind.go & catalog ServesOf/ImagesAPI/FilmsID ----
+export type ModelKind = '' | 'image' | 'video' | 'speech' | 'transcription' | 'embedding' | 'rerank'
+
+export const MODEL_KINDS: { value: ModelKind; label: string; en: string; tag: string; endpoint?: string }[] = [
+  { value: '', label: '对话模型（自动）', en: 'Chat', tag: '', endpoint: '' },
+  { value: 'image', label: '图像模型', en: 'Image model', tag: 'image', endpoint: '/v1/images/generations' },
+  { value: 'video', label: '视频模型', en: 'Video model', tag: 'video', endpoint: '' },
+  { value: 'speech', label: '语音合成', en: 'Speech model', tag: 'speech', endpoint: '/v1/audio/speech' },
+  { value: 'transcription', label: '语音转文字', en: 'Transcription model', tag: 'transcription', endpoint: '/v1/audio/transcriptions' },
+  { value: 'embedding', label: '嵌入模型', en: 'Embedding model', tag: 'embedding', endpoint: '/v1/embeddings' },
+  { value: 'rerank', label: '重排模型', en: 'Rerank model', tag: 'rerank', endpoint: '/v1/rerank' },
+]
+export const MODEL_KIND_VALUES = MODEL_KINDS.map((k) => k.value)
+export function modelKindMeta(kind?: string) {
+  return MODEL_KINDS.find((k) => k.value === (kind || '')) || MODEL_KINDS[0]
+}
+
+function bareModelId(id: string): string {
+  const s = String(id || '').toLowerCase()
+  const i = s.lastIndexOf('/')
+  return i >= 0 ? s.slice(i + 1) : s
+}
+
+/** Infer what a model serves from its id / modalities (magpie ServesOf + ImagesAPI + FilmsID). */
+export function inferModelKind(m: ModelInfo): ModelKind {
+  const raw = String(m.id || '').toLowerCase()
+  const id = bareModelId(raw)
+  if (id.startsWith('gpt-live-') || id.startsWith('gpt-realtime-')) return ''
+  if (id.includes('rerank')) return 'rerank'
+  if (id.includes('embed') || id.startsWith('bge-') || id.startsWith('voyage-')) return 'embedding'
+  if (id.includes('whisper') || id.includes('transcribe') || (id.startsWith('mimo-') && (id.endsWith('-asr') || id.includes('-asr-')))) return 'transcription'
+  if (id.startsWith('tts-') || id.includes('-tts')) return 'speech'
+  if (id.includes('sora') || id.includes('seedance') || (/\b(video|t2v|i2v)\b/.test(id) && !/cogvideox/.test(id))) return 'video'
+  const outs = (m.modalities as AnyObj)?.output as string[] | undefined
+  if (Array.isArray(outs) && outs.includes('image') && !outs.includes('text') && !id.includes('deep-research')) return 'image'
+  if (id.includes('deep-research') || id.endsWith('/auto')) {} else {
+    for (const w of ['gpt-image', 'chatgpt-image', 'dall-e', 'imagen', 'imagine', 'muse-image', 'qwen-image', 'wanx', 'wan2', 'seedream', 'cogview', 'flux', 'stable-diffusion', 'sdxl', 'kolors', 'hidream', 'sensenova-u1', 'hy-image', 'h3-image', 'z-image']) {
+      if (id.includes(w)) return 'image'
+    }
+  }
+  return ''
+}
+
+/** Effective kind: the user's explicit mark (m.kind) wins, else inferred from id/modalities. */
+export function modelKindOf(m: ModelInfo): ModelKind {
+  const explicit = typeof m.kind === 'string' ? m.kind.trim().toLowerCase() : ''
+  if (explicit && (MODEL_KIND_VALUES as string[]).includes(explicit)) return explicit as ModelKind
+  return inferModelKind(m)
+}
+
+/** Whether the model should be treated as free: plan-free, explicit free, $0 price, or "free" in its name — unless it costs credits (rate > 0). */
+export function isFreeModel(m: ModelInfo): boolean {
+  if (Number(m.rate || 0) > 0) return false
+  if (m.free) return true
+  if (m.zero) return true
+  const c = m.cost
+  if (c && c.input === 0 && c.output === 0) return true
+  return /(^|[-_/:])free($|[-_])/i.test(String(m.id || ''))
+}
+
+/** Format a credits rate tag like magpie's rateTag: "4×", "0.042×", with "rateWas" before discount. */
+export function formatRateMultiplier(rate?: number, rateWas?: number): { label: string; was?: string; title: string } | null {
+  const r = Number(rate || 0)
+  const w = Number(rateWas || 0)
+  if (!(r > 0) && !(w > r)) return null
+  const times = (n: number) => (n < 0.001 ? '<0.001' : String(+n.toFixed(3))) + '×'
+  const label = r > 0 ? times(r) : ''
+  const was = w > r ? times(w) : undefined
+  const title = r > 0
+    ? (was ? `每次请求消耗 ${label} 积分额度（优惠前 ${was}）` : `每次请求消耗 ${label} 积分额度`)
+    : `当前免费（优惠前 ${was}）`
+  return { label, was, title }
+}
+
 export function modelCategories(m: ModelInfo): string[] {
   const id = String(m.id || '').toLowerCase()
   const cats: string[] = []
+  const kind = modelKindOf(m)
   if (m.reasoning || /reasoner|thinking|deep[-_]?r1|o[134][-_]/.test(id)) cats.push('推理')
   const inMods = (m.modalities as AnyObj)?.input as string[] | undefined
-  if ((inMods && inMods.includes('image')) || /vision|-vl|4o|flash|multimodal/.test(id)) cats.push('多模态')
-  if (/coder|code|-coding|编程/.test(id)) cats.push('代码')
-  if (/embed|bge|text-embedding/.test(id)) cats.push('嵌入')
-  const cost = m.cost
-  if (m.free || (cost && !cost.input && !cost.output)) cats.push('免费')
+  if (kind === 'image' || kind === 'video') cats.push(kind === 'image' ? '图像' : '视频')
+  if (kind === 'speech' || kind === 'transcription') cats.push('语音')
+  if (kind === 'embedding') cats.push('嵌入')
+  if (kind === 'rerank') cats.push('重排')
+  if (kind === '' && ((inMods && inMods.includes('image')) || /vision|-vl|4o|flash|multimodal/.test(id))) cats.push('多模态')
+  if (kind === '' && /coder|code|-coding|编程/.test(id)) cats.push('代码')
+  if (isFreeModel(m)) cats.push('免费')
   if (!cats.length) cats.push('文本')
   return cats
 }
@@ -59,15 +136,22 @@ export function modelVersionScore(id: string): number {
 }
 
 export function classifyModel(m: ModelInfo) {
+  const kind = modelKindOf(m)
   return {
     family: modelFamily(String(m.id || '')),
     categories: modelCategories(m),
     contextLabel: contextLabel(m.limit?.context),
+    kind,
+    native_endpoints: kind ? ([modelKindMeta(kind).endpoint].filter(Boolean) as string[]) : undefined,
   }
 }
 
 export function enrichModels(models: ModelInfo[]): ModelInfo[] {
-  return models.map((m) => ({ ...m, ...classifyModel(m) }))
+  return models.map((m) => {
+    const c = classifyModel(m)
+    // Keep the user's explicit kind (undefined = auto); effectiveKind carries the inferred/effective one for display
+    return { ...m, ...c, kind: typeof m.kind === 'string' && m.kind ? m.kind : undefined, effectiveKind: c.kind || undefined }
+  })
 }
 
 export function latestByFamily(models: ModelInfo[]): ModelInfo[] {

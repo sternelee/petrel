@@ -130,7 +130,7 @@ export async function authenticateGateway(
   );
 }
 
-function checkKeyModelAllowed(gk: GatewayKeyRow | null, model: string): void {
+export function checkKeyModelAllowed(gk: GatewayKeyRow | null, model: string): void {
   if (!gk || !gk.models.length) return;
   if (!gk.models.some((p) => matchPattern(p, model)))
     throw new HttpError(
@@ -141,7 +141,7 @@ function checkKeyModelAllowed(gk: GatewayKeyRow | null, model: string): void {
 
 const rpmBuckets = new Map<string, { count: number; minute: number }>();
 
-function checkRateAndQuota(gk: GatewayKeyRow | null): void {
+export function checkRateAndQuota(gk: GatewayKeyRow | null): void {
   if (!gk) return;
   if (gk.quota_tokens > 0 && gk.used_tokens >= gk.quota_tokens)
     throw new HttpError(
@@ -196,7 +196,7 @@ function providerTargetProtocol(provider: Seat["provider"], model: Seat["model"]
   return upstreamProtocolFor(w.npm || provider.npm || undefined, provider.kind === "chat" ? undefined : provider.kind)
 }
 
-function computeCost(
+export function computeCost(
   model: Seat["model"] | undefined,
   u: { input: number; output: number; cacheRead?: number; cacheWrite?: number },
 ): number {
@@ -879,7 +879,7 @@ function safeOrigin(base: string): string | undefined {
   }
 }
 
-async function setCooldown(
+export async function setCooldown(
   db: D1Database,
   keyId: string,
   until: number,

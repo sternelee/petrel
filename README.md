@@ -82,7 +82,14 @@ bun run deploy   # 部署到 Cloudflare
 
 **网关数据面（Bearer 网关密钥或 `ptl_...`）**
 - `POST /v1/chat/completions`、`POST /v1/responses`、`POST /v1/messages`、`POST /v1beta/models/*`
-- `GET /v1/models`、`GET /v1/models/<id>`、`GET /v1/petrel/accounts`、`GET /v1/petrel/quotas`
+- 媒体 / 检索（按模型类型自动选路，支持 `group/<id>`、多账号容灾、OAuth 订阅与用量统计）：
+  - `POST /v1/images/generations`、`POST /v1/images/edits`（图像模型，multipart 原样转发）
+  - `POST /v1/audio/transcriptions`、`POST /v1/audio/translations`（语音转文字，multipart）
+  - `POST /v1/audio/speech`（语音合成，二进制音频透传）
+  - `POST /v1/embeddings`、`POST /v1/rerank`（嵌入 / 重排）
+- `GET /v1/models`（支持 `?kind=image|speech|transcription|embedding|rerank|video|chat` 过滤，返回 `kind`、`native_endpoints` 与积分倍率 `rate`/`rateWas`）、`GET /v1/models/<id>`、`GET /v1/petrel/accounts`、`GET /v1/petrel/quotas`
+
+模型类型（`kind`）对齐 magpie：在供应商编辑器模型列表的右键菜单「类型：…」或「模型设置」中可把任意模型标记为 图像模型 / 视频模型 / 语音合成 / 语音转文字 / 嵌入模型 / 重排模型（留空为自动按模型 ID/模态推断，如 `gpt-image-1`、`whisper-1`、`tts-1`、`text-embedding-3-*` 等）。被标记/推断为媒体类型的模型会显示类型标签，并在对应端点上被自动选中；不指定 `model` 时使用第一个可用的该类型模型，指定 `provider/model` 或 `group/<id>` 时只接受该类型的成员。模型列表同时显示积分倍率标签（如 Factory 的 `4×`、`1.6×`，折扣时原价划线显示）。
 
 **管理面（`/api/*`，Bearer `ADMIN_TOKEN`）**
 - 供应商：`GET/POST /api/providers`、`PUT/DELETE /api/providers/:id`、`POST /api/providers/:id/test`、`GET /api/providers/presets`

@@ -10,6 +10,8 @@ import {
   handleGatewayRequest,
 } from "./gateway/executor";
 import { effectiveProviders } from "./gateway/router";
+import { handleMediaRequest } from "./gateway/media";
+import { MEDIA_ENDPOINTS } from "./models/media-endpoints";
 import { getPluginRuntime, collectPluginQuotas } from "./plugins/runtime";
 import {
   listGatewayKeys,
@@ -20,7 +22,7 @@ import {
 } from "./db/store";
 import { fingerprintSync, matchPattern } from "./gateway/router";
 import { PROVIDER_PRESETS } from "./providers-presets";
-import { classifyModel } from "./models/catalog";
+import { classifyModel, isFreeModel, modelKindMeta, modelKindOf } from "./models/catalog";
 import type { Protocol } from "./types";
 
 type AnyObj = Record<string, any>;
@@ -53,6 +55,13 @@ app.get("/", (c) =>
       "/v1/responses",
       "/v1/messages",
       "/v1beta/models/:model:streamGenerateContent",
+      "/v1/images/generations",
+      "/v1/images/edits",
+      "/v1/embeddings",
+      "/v1/audio/transcriptions",
+      "/v1/audio/translations",
+      "/v1/audio/speech",
+      "/v1/rerank",
       "/v1/models",
       "/admin",
     ],
@@ -159,6 +168,26 @@ const handleGemini = async (c: any) => {
   b.model = modelName;
   return runGateway(c, "gemini", b, c.req.path, isStream);
 };
+// Media & retrieval endpoints (image / embedding / speech / transcription / rerank)
+const mediaHandler = async (c: any) => {
+  const raw = new Uint8Array(await c.req.arrayBuffer());
+  const ct = c.req.header("content-type") || "";
+  let executionCtx: any;
+  try { executionCtx = c.executionCtx } catch {}
+  return handleMediaRequest({
+    env: c.env,
+    path: c.req.path,
+    headers: c.req.raw.headers,
+    url: new URL(c.req.url),
+    rawBody: raw,
+    contentType: ct,
+    executionCtx,
+  });
+};
+for (const ep of MEDIA_ENDPOINTS) {
+  app.post("/v1" + ep.publicPath, mediaHandler);
+  app.post(ep.publicPath, mediaHandler);
+}
 app.post("/v1beta/models/*", handleGemini);
 app.post("/v1/models/*", (c) => {
   // Only route Gemini model paths with :action here; OpenAI model detail is GET.
@@ -200,6 +229,9 @@ app.get("/v1/models", async (c) => {
   const rt = await getPluginRuntime(db);
   const { all } = await effectiveProviders(db, rt);
   const allowed = gwAuth.gatewayKey?.models || [];
+  const kindQuery = (c.req.query("kind") || "").trim().toLowerCase();
+  const wantKind = kindQuery && kindQuery !== "all" && kindQuery !== "chat" ? kindQuery : undefined;
+  const chatOnly = kindQuery === "chat";
   const data: AnyObj[] = [];
   const groups = await listGroups(db);
   const unlistedByGroup = new Set<string>();
@@ -212,10 +244,13 @@ app.get("/v1/models", async (c) => {
       if (unlistedByGroup.has(id)) continue;
       if (allowed.length && !allowed.some((pat) => matchPattern(pat, id)))
         continue;
+      const mk = modelKindOf(m);
+      if (wantKind && mk !== wantKind) continue;
+      if (chatOnly && mk !== "") continue;
       data.push(modelRow(id, m.name || m.id, m, p.id));
     }
   }
-  for (const g of groups) {
+  for (const g of wantKind || chatOnly ? [] : groups) {
     if (!g.enabled) continue;
     const listed = String(g.options?.listedAs || '').trim();
     data.push({
@@ -236,9 +271,15 @@ app.get("/v1/models", async (c) => {
 
 function modelRow(id: string, name: string, m: any, providerId: string) {
   const cat = classifyModel(m)
+  const kind = modelKindOf(m)
   return {
     family: cat.family,
     categories: cat.categories,
+    kind: kind || undefined,
+    native_endpoints: kind ? [modelKindMeta(kind).endpoint].filter(Boolean) : undefined,
+    rate: Number(m.rate || 0) || undefined,
+    rateWas: Number(m.rateWas || 0) || undefined,
+    free: isFreeModel(m) || undefined,
     id,
     object: "model",
     created: Math.floor(Date.now() / 1000),
